@@ -10,7 +10,7 @@ permissions:
 jobs:
   import-corpus:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -18,11 +18,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check script
+      - name: Check files
         run: |
           git rev-parse HEAD
-          ls -la scripts/
           test -f scripts/importCorpus.py
+          test -f scripts/classifyCorpus.py
+          test -f utils/normal/grammarManager.js
+          test -f data/entertainment/grammar/templates/items.json
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -34,6 +36,19 @@ jobs:
 
       - name: Import corpus
         run: python scripts/importCorpus.py
+
+      - name: Classify semantic corpus
+        run: python scripts/classifyCorpus.py
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20.x"
+
+      - name: Test grammar manager
+        run: |
+          node --check utils/normal/grammarManager.js
+          node -e "const g=require('./utils/normal/grammarManager'); console.log(g.getStatistics()); console.log(g.getCategoryStatistics()); for(let i=0;i<20;i++) console.log(g.generateItemName());"
 
       - name: Upload corpus
         uses: actions/upload-artifact@v6
