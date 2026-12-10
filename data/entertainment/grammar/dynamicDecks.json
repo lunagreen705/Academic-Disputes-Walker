@@ -1,0 +1,25 @@
+
+{
+    "異常物品": {
+        "generator": "itemName"
+    },
+    "隨機稱號": {
+        "generator": "template",
+        "templates": [
+            "{concepts}的追尋者",
+            "{places}的守望者",
+            "{animals}之友",
+            "觀測{phenomena}之人",
+            "被{concepts}遺忘的人"
+        ]
+    },
+    "隨機語句": {
+        "generator": "template",
+        "templates": [
+            "在{places}發現了與{concepts}有關的{items}。",
+            "當{phenomena}出現時，{places}的觀測紀錄發生異常。",
+            "研究員相信{items}與{concepts}存在某種聯繫。",
+            "關於{concepts}的答案，或許藏在{places}。"
+        ]
+    }
+}
