@@ -1,0 +1,33 @@
+{
+  "source": "OMW English WordNet",
+  "version": "2.0",
+  "wordnetVersion": "3.0",
+  "url": "https://github.com/omwn/omw-data/releases/download/v2.0/omw-en-2.0.tar.xz",
+  "sha256": "0e09dfb7f096bc3f10b9de68ffecf13839fa22ae46fd9b227cec890d204ca1dc",
+  "license": "LICENSE-OMW.txt",
+  "method": "ILI mapping and hyponym traversal",
+  "roots": {
+    "items": [
+      "00021939-n"
+    ],
+    "places": [
+      "00027167-n"
+    ],
+    "animals": [
+      "00015388-n"
+    ],
+    "concepts": [
+      "00002137-n"
+    ],
+    "phenomena": [
+      "11408559-n"
+    ]
+  },
+  "counts": {
+    "items": 8057,
+    "places": 1016,
+    "animals": 2802,
+    "concepts": 20019,
+    "phenomena": 189
+  }
+}
