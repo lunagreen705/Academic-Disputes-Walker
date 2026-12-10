@@ -1,0 +1,20 @@
+{
+  "source": "Chinese Open Wordnet",
+  "version": "1.1",
+  "url": "https://github.com/bond-lab/cow/releases/download/v1.1/cow-1.1.tar.xz",
+  "sha256": "93e9357dda50a38ce626904c2229479afa177df74d9c504aebfeba06ff2f241e",
+  "license": "LICENSE-COW.txt",
+  "conversion": "OpenCC s2twp",
+  "modifications": [
+    "Traditional Chinese conversion",
+    "Part-of-speech classification",
+    "Word length filtering",
+    "Deduplication"
+  ],
+  "counts": {
+    "adjectives": 27587,
+    "adverbs": 3701,
+    "nouns": 40860,
+    "verbs": 9561
+  }
+}
