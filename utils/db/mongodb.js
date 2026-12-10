@@ -110,7 +110,25 @@ function getCollections() {
     };
 }
 
+function getBaseStorage() {
+
+    if (!client) {
+        throw new Error('MongoDB 尚未連線');
+    }
+
+    const baseDb = client.db(
+        'Academic-Disputes-base'
+    );
+
+    return {
+        client,
+        profiles: baseDb.collection('Profiles'),
+        trades: baseDb.collection('Trades')
+    };
+}
+
 module.exports = {
     connectToDatabase,
     getCollections,
+    getBaseStorage
 };
