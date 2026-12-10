@@ -16,11 +16,11 @@ module.exports = {
   errorLog: "", 
   nodes: [
 {
-     name:"musix",
-     password:"https://dsc.gg/ajidevserver",
-     host:"lavalinkv4.serenetia.com",
-     port:80,
-     secure: false
+       name: "trinium",
+        host: "lavalink-v4.triniumhost.com",
+        port: 443,
+        password: "free",
+        secure: true
 }
   ]
 }
