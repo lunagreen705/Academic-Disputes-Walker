@@ -69,6 +69,24 @@ function initTelegramBot(discordClient) {
     }
   );
 
+  bot.on('polling_error', error => {
+
+    const cause =
+        error.cause?.cause ??
+        error.cause ??
+        error;
+
+    console.error('[ TELEGRAM ] 網路錯誤：', {
+        code: cause.code,
+        errors: cause.errors?.map(err => ({
+            code: err.code,
+            address: err.address,
+            port: err.port
+        }))
+    });
+
+});
+
 
   // ========== 自動載入指令 ==========
 

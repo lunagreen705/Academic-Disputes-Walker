@@ -1,6 +1,6 @@
 module.exports = {
   name: '/announce [內容]',
-  description: '廣播通知給所有訂閱者（管理員限定）',
+  description: '廣播通知給所有訂閱者（管理員）',
   pattern: /\/announce (.+)/,
 
   async execute({ bot, msg, match, loadSubscribers, TG_ADMIN_ID }) {

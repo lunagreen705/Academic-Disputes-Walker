@@ -4,6 +4,6 @@ module.exports = {
   pattern: /\/ping/,
 
   execute({ bot, msg }) {
-    bot.sendMessage(msg.chat.id, '🏓 Pong！Bot 運作正常');
+    bot.sendMessage(msg.chat.id, 'Bot 運作正常');
   }
 };

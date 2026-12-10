@@ -1,6 +1,6 @@
 module.exports = {
   name: '/start',
-  description: '訂閱更新',
+  description: '訂閱',
   pattern: /\/start/,
 
   async execute({ bot, msg, addSubscriber }) {
