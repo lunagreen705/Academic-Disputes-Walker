@@ -1,7 +1,7 @@
 'use strict';
 
 // Persistent inventory. Affection is deliberately not initialized or modified here.
-const MAX_ITEMS = 500;
+const MAX_ITEMS = 1500;
 const TRADE_TTL = 24 * 60 * 60 * 1000;
 const TYPES = new Set(['item', 'title']);
 const ID = /^\d{17,20}$/;
