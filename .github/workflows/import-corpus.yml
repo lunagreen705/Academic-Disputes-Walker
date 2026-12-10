@@ -14,10 +14,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check script
+        run: |
+          git rev-parse HEAD
+          ls -la scripts/
+          test -f scripts/importCorpus.py
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -28,8 +36,9 @@ jobs:
         run: python scripts/importCorpus.py
 
       - name: Upload corpus
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: chinese-corpus
           path: data/entertainment/grammar/corpus/
           retention-days: 7
+          if-no-files-found: error
