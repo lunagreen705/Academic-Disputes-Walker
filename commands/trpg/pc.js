@@ -2,6 +2,7 @@
 const { ApplicationCommandOptionType: Type } = require('discord.js');
 const rules = require('../../utils/trpgManager/coc/rules');
 const { enhanced, derived, attributes, resources, limits, targetFor, CardError } = require('../../utils/trpgManager/investigator');
+const { getEditorURL } = require('../../utils/trpgManager/logManager');
 const { forPlayer } = require('../../utils/trpgManager/investigatorStore');
 
 const string = (name, description, max_length = 32) =>
@@ -18,6 +19,7 @@ const profile = [
     ...Object.entries(resources).map(([key, title]) => integer(key, title, 0, key === 'san' ? 99 : 100))
 ];
 const options = [
+    { name: 'editor', description: '取得調查員手冊網址，在自己的瀏覽器創角與管理裝備' },
     { name: 'new', description: '建卡並在此頻道選用，未指定的能力自動擲骰', options: [name, ...profile] },
     { name: 'list', description: '列出自己在本伺服器的調查員' },
     { name: 'show', description: '私下查看指定卡或目前的調查員卡', options: [{ ...name, required: false }] },
@@ -109,6 +111,13 @@ module.exports = {
     async run(client, interaction) {
         await interaction.deferReply({ ephemeral: true });
         const action = interaction.options.getSubcommand();
+        if (action === 'editor') {
+            const url = getEditorURL();
+            return interaction.editReply({ content: url
+                ? '調查員手冊　<' + url + '>\n網頁只在你的瀏覽器處理角色資料，請另存 JSON。網頁角色與 Bot 卡片尚未同步。'
+                : '此 Bot 尚未啟用網頁手冊。可使用離線 HTML，或直接用 /pc new 建卡。',
+                allowedMentions: { parse: [] } });
+        }
         const input = {};
         for (const field of options.find(sub => sub.name === action).options ?? []) {
             const method = field.type === Type.Integer ? 'getInteger' : field.type === Type.Boolean ? 'getBoolean' : 'getString';

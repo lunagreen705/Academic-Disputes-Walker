@@ -1086,3 +1086,29 @@ test('new cards use the template and share paid skill totals with private inspec
     assert.match(replies.at(-1).embeds[0].description,/SAN 47\/49/);
     assert.deepEqual(errors,[]);
 });
+
+test('pc editor privately points to the mounted static page without reading or writing a roster', async () => {
+    const { slash, replies, manager, db } = bot();
+    await slash('pc', { action:'editor' });
+    assert.match(replies.at(-1).content, /尚未啟用/);
+    const get = new Map();
+    const origin = process.env.TRPG_PUBLIC_BASE_URL;
+    try {
+        process.env.TRPG_PUBLIC_BASE_URL='https://bot.example.org';
+        manager.installRoutes({ get:(path,cb)=>get.set(path,cb), options() {} });
+    } finally {
+        if (origin == null) delete process.env.TRPG_PUBLIC_BASE_URL;
+        else process.env.TRPG_PUBLIC_BASE_URL=origin;
+    }
+    await slash('pc', { action:'editor' });
+    assert.ok(replies.at(-1).content.includes('<https://bot.example.org/trpg/character/>'));
+    assert.equal(db.cocCharacterCollection.rows.length,0);
+    const res = { set(data) { this.headers=data; }, type(mime){ this.mime=mime; return this; }, send(page){ this.body=page; } };
+    get.get('/trpg/character/')({},res);
+    assert.equal(res.mime,'text/html');
+    assert.match(res.body, /建立調查員/);
+    assert.match(res.body, /connect-src 'none'/);
+    assert(!res.body.includes('id="logName"'));
+    assert(get.has('/trpg/'));
+    assert.equal(require('../utils/trpgManager/logWeb').registerEditor({},'http://example.org'),null);
+});

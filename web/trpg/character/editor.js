@@ -1,4 +1,5 @@
 'use strict';
+const Guide=modules['./guide'], Bag=modules['./inventory'];
 const I = modules['../../../utils/trpgManager/investigator'];
 const rules = modules['./coc/rules'], file = modules['./file'], roll = modules['./roll'];
 const $ = id => document.getElementById(id);
@@ -27,6 +28,7 @@ function modal(title,body,action,label='套用') {
     $('accept').hidden=!action;
     if (!$('dialog').open) $('dialog').showModal();
     $('dialog').scrollTop=0;
+    $('dialog').querySelector('input:not([type=checkbox]),textarea')?.focus({preventScroll:true});
 }
 $('close').onclick=()=>$('dialog').close();
 $('form').onsubmit=e=>{
@@ -74,7 +76,9 @@ function profile() {
                     if(rules.budget(c).used.career)throw Error('請先退回已分配的職業點。');
                     delete c.jobId;delete c.occupation;
                 }
+                const original=card.jobId;
                 I.edit(c,spec);
+                if(c.jobId!==original)delete c.training;
                 if(value('myth')!==I.targetFor(c,'克蘇魯神話'))I.setSkill(c,'克蘇魯神話',value('myth'));
                 if($('restore').checked){
                     const d=I.derived(c);
@@ -82,6 +86,10 @@ function profile() {
                 }
             });
         },'儲存變更');
+    if(Bag.worn(card,'armor')){
+        $('penalty').disabled=true;
+        $('penalty').parentNode.append('請先卸下防具再改');
+    }
     $('job').value=card.jobId??'';
     $('job').onchange=()=>{
         const j=rules.occupations.find(s=>s.id===Number($('job').value));
@@ -131,10 +139,11 @@ function render(){
         return '<button data-roll="'+n+'">'+n+'<b>'+v.regular+'</b><small>'+k.toUpperCase()+'　'+v.hard+' / '+v.extreme+'</small></button>';
     }).join('');
     $('physical').innerHTML=metric('移動 MOV',d.move)+metric('體格 Build',d.build)+metric('傷害加值 DB',d.db)+metric('重傷門檻',d.wound)+metric('神話知識',I.targetFor(card,'克蘇魯神話'))+metric('每小時 MP',d.mpPerHour);
-    const quick=[...new Set([...card.skills.map(s=>s.name),'偵查','聆聽','閃避','圖書館使用','急救','心理學'])].slice(0,8);
+    const favorites=Guide.slots(card.jobId).map((r,i)=>r.focus&&card.training?.[i]).filter(n=>n&&card.skills.some(s=>s.name===n));
+    const quick=[...new Set([...favorites,'偵查','聆聽','閃避',...card.skills.map(s=>s.name).filter(n=>n!=='信用評級'),'圖書館使用','急救','心理學'])].slice(0,8);
     $('quick').innerHTML=quick.map(n=>button('roll',n,n+' '+I.targetFor(card,n),'act')).join('');
     $('budget').innerHTML=$('spend').innerHTML=spent();
-    log();
+    log();drawStory();drawBag();
     if(active==='skills')skillList();
     if(active==='files')commands();
 }
@@ -158,6 +167,25 @@ $('sc').onclick=()=>modal('理智檢定','<p>目前 SAN '+card.stats.san+'。擲
         message('擲出 '+result.roll+'，理智 '+result.before+' → '+result.after);
     },'擲骰並扣除');
 function skillList(){
+    const slots=Guide.slots(card.jobId);
+    const selected=card.training??slots.map(r=>r.fixed?r.choices[0]:'');
+    const out=card.skills.filter(s=>s.points?.career&&!Guide.eligible(card,s.name)).map(s=>s.name);
+    const buttons=selected.filter(Boolean).map(n=>button('skill',n,n,'act')).join('');
+    $('professional').innerHTML=slots.length?
+        '<div class="guideInfo"><div class="row"><b>本職技能</b>'+(slots.some(r=>!r.fixed)?'<button id="specialize">調整本職選項</button>':'<small>點擊技能即可修改</small>')+'</div><div class="actions tools">'+buttons+'</div>'+
+        (out.length?'<p class="warn">請與 KP 核對職業點用途　'+esc(out.join('、'))+'</p>':'')+
+        (!card.training?'<p class="dim">自由編輯的角色只列出固定本職技能。其他選項請參照原職業說明。</p>':'')+'</div>':'';
+
+    if($('specialize'))$('specialize').onclick=()=>{
+        const defaults=card.training??Guide.recommended(card,'vocation');
+        modal('本職選項','<p class="dim">更換選項會退還不再選用的原本職技能的職業點，保留已投入的興趣與成長。新選的技能請另外配點。</p>'+
+            '<div class="form">'+slots.map((r,i)=>r.fixed?'':'<label class="full">'+esc(r.label)+'<select id="special'+i+'">'+
+                option('',r.optional?'略過':'請選擇')+r.choices.map(n=>option(n,n)).join('')+'</select></label>').join('')+'</div>',()=>{
+                const selection=slots.map((r,i)=>r.fixed?r.choices[0]:$('special'+i).value);
+                change(c=>Object.assign(c,Guide.specialize(c,selection)));
+            },'儲存本職選項');
+        slots.forEach((r,i)=>{if(!r.fixed)$('special'+i).value=defaults[i];});
+    };
     const rows=[...new Set([...card.skills.map(s=>s.name),...rules.skills.map(s=>s.name)])].filter(n=>
         (!paid||card.skills.some(s=>s.name===n))&&(match(n,$('search').value)||key(n)===key($('search').value)));
     $('skillcount').textContent='顯示 '+rows.length+' 項　／　普通 · 困難 · 極限';
@@ -183,7 +211,7 @@ function skillEditor(n){
     const manual=!!s&&!p||myth;
     modal(n,'<p class="dim">手動值不扣配點。要切換已設定的方式，請先移除原設定。</p>'+
         '<label>設定方式<select id="mode">'+(manual?'':option('points','分配點數'))+(p?'':option('manual','手動填入總值'))+'</select></label>'+
-        '<div id="pointGroup" class="form">'+(baseScore==null?num('seed','初始值',p?.base??0):'<div>初始值<br><b>'+baseScore+'</b></div>')+
+        '<div id="pointGroup" class="form">'+(baseScore==null?num('seed','初始值',p?.base??Guide.initial(card,n)):'<div>初始值<br><b>'+baseScore+'</b></div>')+
         num('career','職業點',p?.career??0)+(credit?'':num('interest','興趣點',p?.interest??0)+num('growth','成長點',p?.growth??0))+'</div>'+
         '<div id="manualGroup" class="form">'+num('score','總值',s?.value??baseScore??0,0,myth?99:100)+'</div>'+
         '<div class="highlight" id="prediction"></div>',()=>{
@@ -202,7 +230,8 @@ function skillEditor(n){
         try{
             const temp=structuredClone(card);apply(temp);
             const t=rules.thresholds(I.targetFor(temp,n));
-            $('prediction').textContent='普通 '+t.regular+'　困難 '+t.hard+'　極限 '+t.extreme+(myth?'　調整後 SAN '+temp.stats.san+' / '+I.limits(temp).san:'');
+            const warn=!manual&&value('career')&&card.jobId&&!Guide.eligible(card,n)?'　此項未列於本職選擇，請與 KP 核對。':'';
+            $('prediction').textContent=warn+'普通 '+t.regular+'　困難 '+t.hard+'　極限 '+t.extreme+(myth?'　調整後 SAN '+temp.stats.san+' / '+I.limits(temp).san:'');
         }catch(e){$('prediction').textContent=e.message;}
     }
     $('inside').querySelectorAll('input,select').forEach(el=>el.oninput=preview);preview();
@@ -216,7 +245,7 @@ const sections={
     insanity:['瘋狂表',{immediate:'即時症狀',summary:'總結症狀'}],
     'wealth-bands':['資產',{credit:'信用評級',cash:'現金',assets:'其他資產',spending:'消費水準'}]
 };
-const books={occupations:rules.occupations.map(j=>({...j,creditMin:j.credit[0],creditMax:j.credit[1]})),skills:rules.skills,...catalog};
+const books={occupations:rules.occupations.map(j=>({...j,creditMin:j.credit[0],creditMax:j.credit[1]})),skills:rules.skills,...Bag.kit,...catalog};
 $('category').innerHTML=Object.keys(books).map(s=>option(s,sections[s][0]+' · '+books[s].length)).join('');
 const displayName=x=>x.name||(x.roll?'擲出 '+x.roll:x.context+' · '+x.level);
 let bookPage=0;
@@ -231,7 +260,8 @@ function lookup(reset=true){
         const value=[x.id?'#'+x.id:'',x.skill,x.damage,x.applies,x.location,x.era,x.formulaText,x.context?'信用 '+x.credit:''].filter(Boolean).join('　');
         return '<article class="slot"><h3>'+esc(displayName(x))+'</h3><small>'+esc(value)+'</small><div class="actions">'+
             button('record',i,'查看')+(type==='occupations'&&x.id>1?button('pick',x.id,'套用職業','act'):'')+
-            (type==='armor'&&Number.isInteger(x.penalty)?button('armor',x.penalty,'套用移動減值','act'):'')+'</div></article>';
+            (Object.hasOwn(Bag.kit,type)?'<button data-addkit="'+type+'" data-index="'+i+'" class="act">加入背包</button>':'')+
+            (type==='armor'&&Number.isInteger(x.penalty)&&!Bag.worn(card,'armor')?button('armor',x.penalty,'僅套用移動減值'):'')+'</div></article>';
     }).join('')+'</div>';
 }
 $('query').oninput=()=>lookup();$('category').onchange=()=>{$('query').value='';lookup();};
@@ -265,11 +295,10 @@ $('upload').onchange=async e=>{
     const f=e.target.files[0];e.target.value='';
     if(!f)return;
     try{
-        if(f.size>256*1024)throw Error('請選擇 256 KB 以內的人物卡 JSON。');
+        if(f.size>1024*1024)throw Error('請選擇 1 MB 以內的人物卡 JSON。');
         const next=file.input(JSON.parse(await f.text()));
         modal('讀取人物卡','<p>載入「'+esc(next.name)+'」並取代本頁角色？未存檔內容和擲骰紀錄會清除。</p>',()=>{
-            card=next;undo=[];historyRows=[];dirty=false;paid=false;$('search').value='';
-            $('paid').textContent='只看已設定';$('paid').setAttribute('aria-pressed','false');tab('home');render();
+            activate(next);
         },'確認載入');
     }catch(err){message(err instanceof SyntaxError?'請讀取從本頁匯出的 JSON。':err.message);}
 };
@@ -280,7 +309,7 @@ function tab(id){
     if(id==='books')lookup(false);
     if(id==='skills')skillList();
     if(id==='files')commands();
-    if(id==='home')window.scrollTo(0,0);else $('tabs').scrollIntoView({block:'start'});
+    if(id==='home')window.scrollTo(0,0);else document.querySelector('nav').offsetHeight&&$(id).scrollIntoView({block:'start'});
 }
 document.addEventListener('click',e=>{
     const b=e.target.closest('button');if(!b)return;
@@ -296,9 +325,8 @@ document.addEventListener('click',e=>{
             ()=>change(c=>I.setSkill(c,d.forget,null)),'確認移除');
         if(d.record!=null)showRecord(Number(d.record));
         if(d.pick){profile();$('job').value=d.pick;$('job').onchange();}
-        if(d.armor!=null){profile();$('penalty').value=d.armor;}
+        if(d.armor!=null){if(Bag.worn(card,'armor'))throw Error('請先在裝備頁卸下防具。');profile();$('penalty').value=d.armor;}
         if(d.page){bookPage+=Number(d.page);lookup(false);$('category').scrollIntoView({block:'start'});}
     }catch(error){message(error.message);}
 });
-window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
-render();tab('home');
+window.addEventListener('beforeunload',e=>{if(dirty||draft?.changed){e.preventDefault();e.returnValue='';}});

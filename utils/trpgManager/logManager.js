@@ -5,12 +5,13 @@ const { createLogStore, LogError } = require('./logStore');
 const { createJournal } = require('./logRetry');
 const { exportFile, statistics, textFile, matches, partsList } = require('./logOutput');
 
-const { createShares, registerRoutes, readCanvas } = require('./logWeb');
+const { createShares, registerRoutes, registerEditor, readCanvas } = require('./logWeb');
 const { attachmentsOf, captureImages, readImages } = require('./logMedia');
 
-let store, shares, loadImages, saveImages, canvas;
+let store, shares, loadImages, saveImages, canvas, editorURL;
 
 function installRoutes(app) {
+    editorURL = registerEditor(app);
     canvas = readCanvas();
     registerRoutes(app, () => shares, { canvas });
 }
@@ -254,4 +255,4 @@ function recordMessage(message) {
     return record(message, async () => ({ ...entry, ...await capture(files) }));
 }
 
-module.exports = { initialize, installRoutes, handleLogCommand, channelRule, recordMessage, recordRoll: record };
+module.exports = { initialize, installRoutes, getEditorURL: () => editorURL, handleLogCommand, channelRule, recordMessage, recordRoll: record };

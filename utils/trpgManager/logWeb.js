@@ -98,6 +98,26 @@ function createShares(collections, { origin = process.env.TRPG_PUBLIC_BASE_URL, 
     return { issue, resolve };
 }
 
+// Static editor only. Do not attach session, card or Discord account data.
+function registerEditor(app, origin = process.env.TRPG_PUBLIC_BASE_URL) {
+    const base = httpsOrigin(origin);
+    if (!base) return null;
+    const path = '/trpg/character/';
+    let page;
+    try {
+        page = require('../../web/trpg/character/build').build();
+    } catch (error) {
+        console.warn('[TRPG] 調查員手冊載入失敗。', error.code || error.name);
+        return null;
+    }
+    app.get(path, (_req, res) => {
+        res.set({ 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "frame-ancestors 'none'" });
+        return res.type('text/html').send(page);
+    });
+    return base + path;
+}
+
 function registerRoutes(app, current, { canvas, origin = process.env.TRPG_PUBLIC_BASE_URL } = {}) {
     const allowedOrigin = httpsOrigin(origin);
     if (!allowedOrigin || !canvas) return;
@@ -129,4 +149,4 @@ function registerRoutes(app, current, { canvas, origin = process.env.TRPG_PUBLIC
     }
 }
 
-module.exports = { createShares, registerRoutes, readCanvas, documentFor };
+module.exports = { registerEditor, createShares, registerRoutes, readCanvas, documentFor };

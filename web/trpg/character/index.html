@@ -54,17 +54,27 @@ label{display:block;font-size:14px;font-weight:600;min-width:0}label input,label
 .attr{grid-template-columns:repeat(2,minmax(0,1fr))}.attr button{min-height:80px}.attr b{display:inline-block;float:right;font-size:23px}.attr small{display:block;margin-top:5px}
 .form{grid-template-columns:repeat(2,minmax(0,1fr))}dialog{padding:16px}.headline{gap:9px}.shelf{grid-template-columns:1fr}.slot{gap:6px}.slot .actions{margin-top:4px}h1{font-size:25px}
 }
-</style></head><body>
+<!-- STUDIO -->
+</style></head><body class="creating">
+<div id="studio">
+<div class="banner"><div class="frame bar">
+<div class="brand"><span id="stamp"></span><div class="mark">調查員手冊<small>FIELD NOTES　/　COC</small></div></div>
+<div class="actions"><button id="wizardShelf">本機角色</button><button id="wizardOpen">讀取 JSON</button></div></div></div>
+<div class="frame"><div class="row heading"><div><div class="chapter">INVESTIGATOR　 /　 01 — 04</div><h1 id="stepTitle" tabindex="-1">建立調查員</h1></div><div class="steps" id="steps"></div></div>
+<div id="stage"></div><div id="issues" role="alert"></div>
+<div class="bottom"><button id="previous"></button><small id="hint"></small><button id="forward" class="solid"></button></div>
+<div class="intro row"><span>調查員手冊　·　V1.7</span><span>離線使用　／　建卡後可下載 JSON 備份</span></div></div>
+</div>
 <header><div class="wrap">
 <div class="bar"><div class="mark">調查員手冊<small>FIELD NOTES　/　COC</small></div>
-<div class="actions"><button id="undo" disabled>復原</button><button id="open">讀取</button><button class="bright" id="save">存檔</button><input type="file" id="upload" accept=".json" hidden></div></div>
+<div class="actions"><button id="start">新建</button><button id="shelf">本機角色</button><button id="undo" disabled>復原</button><button id="open">讀取</button><button class="bright" id="save">存檔</button><input type="file" id="upload" accept=".json" hidden></div></div>
 <div class="profile">
-<svg class="seal" aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor"><circle cx="50" cy="50" r="47"/><circle cx="50" cy="50" r="41" stroke-dasharray="1 4"/><path d="M50 2V20 M2 50H20 M80 50H98 M50 80V98 M50 12L76 62L50 88L24 62Z M18 40L50 20L82 40L50 78Z"/><path fill="#153c39" d="M16 50 Q50 16 84 50 Q50 84 16 50Z" stroke-width="2"/><circle cx="50" cy="50" r="13"/><path fill="currentColor" d="M50 40Q60 50 50 60Q40 50 50 40Z"/></svg>
+<img id="portrait" hidden alt="人物頭像"><svg class="seal" id="badge" aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor"><circle cx="50" cy="50" r="47"/><circle cx="50" cy="50" r="41" stroke-dasharray="1 4"/><path d="M50 2V20 M2 50H20 M80 50H98 M50 80V98 M50 12L76 62L50 88L24 62Z M18 40L50 20L82 40L50 78Z"/><path fill="#153c39" d="M16 50 Q50 16 84 50 Q50 84 16 50Z" stroke-width="2"/><circle cx="50" cy="50" r="13"/><path fill="currentColor" d="M50 40Q60 50 50 60Q40 50 50 40Z"/></svg>
 <div><div class="kicker">調查員檔案　／　離線版</div><h1 id="name"></h1><div id="bio"></div></div>
 <button id="edit">編輯人物</button></div>
 <div id="meters" class="meters"></div>
 </div></header>
-<nav><div class="wrap tabs" id="tabs"><button data-tab="home">總覽</button><button data-tab="skills">技能配點</button><button data-tab="books">資料庫</button><button data-tab="files">帶到 Discord</button></div></nav>
+<nav class="mainNav"><div class="wrap tabs" id="tabs"><button data-tab="home">總覽</button><button data-tab="skills">技能配點</button><button data-tab="gear">裝備</button><button data-tab="story">人物誌</button><button data-tab="books">資料庫</button><button data-tab="files">帶到 Discord</button></div></nav>
 <main>
 <noscript>請以支援 JavaScript 的瀏覽器開啟，所有功能都在本機運作。</noscript>
 <section id="home"><div class="grid">
@@ -72,12 +82,17 @@ label{display:block;font-size:14px;font-weight:600;min-width:0}label input,label
 <article class="panel"><div class="headline"><h2>常用檢定</h2><button data-tab="skills">全部技能</button></div><div class="actions" id="quick"></div></article></div>
 <div><article class="panel"><div class="headline"><h2>本次擲骰</h2><select id="houserule" aria-label="大失敗房規"><option value="original">96–100 大失敗</option><option value="threshold">分段房規</option></select></div>
 <div class="actions"><button id="sc" class="solid">理智檢定</button><button data-roll="幸運">幸運檢定</button><button id="clear">清除紀錄</button></div><div class="history" id="history" aria-live="polite"></div></article>
-<article class="panel"><div class="headline"><h2>配點狀態</h2><button data-tab="skills">分配技能點</button></div><div id="spend"></div></article></div></div></section>
-<section id="skills" hidden><div class="panel"><div class="headline"><h2>技能配點</h2><button id="addSkill">新增自訂技能</button></div><div id="budget"></div><div class="actions tools"><input type="search" class="find" id="search" placeholder="搜尋技能、類別或子項" aria-label="搜尋技能"><button id="paid" aria-pressed="false">只看已設定</button></div><small id="skillcount"></small><div class="shelf" id="items"></div></div></section>
+<article class="panel"><div class="headline"><h2>配點狀態</h2><button data-tab="skills">分配技能點</button></div><div id="spend"></div></article><article class="panel"><div class="headline"><h2>使用中裝備</h2><button data-tab="gear">管理裝備</button></div><div id="wearing"></div></article></div></div></section>
+<section id="gear" hidden><div class="panel"><div class="headline"><h2>裝備與隨身物品</h2><button id="newItem" class="solid">＋ 自訂物品</button></div>
+<div id="activeKit"></div><div class="actions tools"><button data-picker="weapons">＋ 武器</button><button data-picker="armor">＋ 防具</button><button data-picker="vehicles">＋ 載具</button></div>
+<p class="dim">同時使用一件武器、一件防具及一輛載具。穿戴會更新移動力，護甲值只供主持人判定。裝備與擲骰分開記錄。</p>
+<div id="packList" class="shelf"></div></div></section>
+<section id="story" hidden><div class="panel"><div class="headline"><h2>人物誌</h2><button id="editStory" class="solid">編輯人物誌</button></div><div class="actions"><img id="portraitView" hidden alt="人物頭像"><button id="photo">選擇頭像</button><button id="noPhoto">移除頭像</button><input id="photoFile" type="file" accept="image/jpeg,image/png,image/webp" hidden></div><p class="dim">頭像只在本機縮小處理，會隨人物備份存檔。可用 JPG、PNG 或 WebP，最大 6 MB。</p><div id="storyView"></div></div></section>
+<section id="skills" hidden><div class="panel"><div class="headline"><h2>技能配點</h2><button id="addSkill">新增自訂技能</button></div><div id="budget"></div><div id="professional"></div><div class="actions tools"><input type="search" class="find" id="search" placeholder="搜尋技能、類別或子項" aria-label="搜尋技能"><button id="paid" aria-pressed="false">只看已設定</button></div><small id="skillcount"></small><div class="shelf" id="items"></div></div></section>
 <section id="books" hidden><div class="panel"><h2>原卡資料庫</h2><p class="dim">可查閱原卡內容，文字與數值沿用範本。費用和年代標記只供跑團參考。</p><div class="actions"><select aria-label="選擇資料表" id="category"></select><input class="find" type="search" id="query" placeholder="輸入名稱或關鍵字" aria-label="搜尋資料庫"></div><div id="listing"></div></div></section>
-<section id="files" hidden><div class="panel"><h2>帶到 Discord</h2><p>這是離線版，只會產生可供輸入的指令。請先確認 Bot 已安裝 V1.5，再到伺服器逐條選用對應斜線指令與選項。角色資料保留在本頁，沒有同步。</p><p class="highlight">先建立新卡，確認選用正確的調查員再套用技能。不要在現有卡重複執行。此清單只供核對，沒有包含任何 Discord 身分資料。</p><pre id="backupText"></pre><button id="copy">複製指令清單</button></div></section>
+<section id="files" hidden><div class="panel"><h2>帶到 Discord</h2><p>這是離線版，只會產生可供輸入的指令。請先確認 Bot 已安裝 V1.5，再到伺服器逐條選用對應斜線指令與選項。角色資料保留在本頁，沒有同步。</p><p class="highlight">裝備明細、頭像與人物誌只隨 JSON 保存。清單只會帶入當前護甲移動減值。請先建立新卡，確認選用正確的調查員再套用技能。不要在現有卡重複執行。此清單只供核對，沒有包含任何 Discord 身分資料。</p><pre id="backupText"></pre><button id="copy">複製指令清單</button></div></section>
 </main>
-<footer>在本機使用，不會連線。離開前請按「存檔」下載 JSON，日後用「讀取」恢復。擲骰紀錄僅保留在本次頁面。<br>人物卡規則 V1.5　／　離線編輯器 V1.6 試用版</footer>
+<footer>在本機使用，不會連線。離開前請按「存檔」下載 JSON，日後用「讀取」恢復。擲骰紀錄僅保留在本次頁面。<br>人物卡規則 V1.5　／　引導創角與裝備 V1.7</footer>
 <dialog id="dialog" aria-labelledby="dialogtitle"><div class="headline"><h2 id="dialogtitle"></h2><button id="close" aria-label="關閉視窗">關閉</button></div><form id="form"><div id="inside"></div><p id="fail" role="alert" class="error"></p><div class="actions end"><button id="accept" class="solid" type="submit">套用</button></div></form></dialog>
 <div id="feedback" role="status"></div>
 <!-- BUNDLE -->
