@@ -164,7 +164,7 @@ client.once("clientReady", async () => {
 
         // 調用 schedulerManager 裡的函式發送排行榜
         // limit 用來指定顯示前幾名
-        schedulerManager.postAffectionLeaderboard(client, channelId, task.args?.limit);
+        return schedulerManager.postAffectionLeaderboard(client, channelId, task.args?.limit);
     },
 
     /**
@@ -177,29 +177,22 @@ client.once("clientReady", async () => {
         const channelId = task.args?.channelId;
 
         // 調用 schedulerManager 裡的函式發送天氣和空品
-        schedulerManager.postWeatherAndAirQuality(client, channelId);
+        return schedulerManager.postWeatherAndAirQuality(client, channelId);
             },
 
             /**
              * 發送私訊給建立任務的使用者 
              */
             'sendDirectMessage': async (task, client) => {
-                console.log(`[ACTION] 嘗試向使用者 ID: ${task.userId} 傳送私訊，內容為: ${task.args?.message}`);
-                try {
-                    const user = await client.users.fetch(task.userId);
-                    if (user) {
-                        const message = task.args?.message || `這是一則來自 ${client.user.username} 的排程提醒！`;
-                        await user.send(message);
-                        console.log(`[ACTION] 成功向使用者 ID: ${task.userId} 傳送私訊`);
-                    } else {
-                        console.error(`[ACTION] 找不到使用者 ID: ${task.userId}，無法傳送私訊。`);
-                    }
-                } catch (error) {
-                    console.error(`${colors.red}[Action:sendDirectMessage]${colors.reset} ❌ 發送私訊失敗 (任務ID: ${task.id}, 使用者ID: ${task.userId}):`, error.message);
-                    if (error.code === 50007) { 
-                        console.error(`[Action:sendDirectMessage] 錯誤碼 50007: 這通常表示使用者關閉了來自伺服器成員的私訊，或者機器人被該使用者封鎖了。`);
-                    }
-                }
+                const user = await client.users.fetch(task.userId);
+                if (!user || !task.args?.message) throw new Error('無法傳送此提醒');
+                // Let the scheduler decide when to retry. Do not log private text.
+                return user.send({
+                    content: task.args.message,
+                    allowedMentions: { parse: [] },
+                    nonce: task.id + '-' + task.nextAt,
+                    enforceNonce: true
+                });
             }
         };
         

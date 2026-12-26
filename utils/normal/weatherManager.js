@@ -155,29 +155,16 @@ async function getTyphoon() {
         return null;
     }
 }
-//豪大雨特報
+// 天氣特報（依事件種類列出內容與影響區域）
 async function getHeavyRain() {
-    try {
-        const url = `https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-C0032-001?Authorization=${API_KEY}&limit=1&format=JSON`;
-        const res = await fetch(url);
-        const data = await res.json();
-
-        const latest = data.records?.location?.[0]; // 取最新一筆
-        if (!latest) return null;
-
-        return {
-            location: latest.locationName ?? '未知地點',
-            startTime: latest.startTime ?? 'N/A',
-            endTime: latest.endTime ?? 'N/A',
-            rainfall: latest.parameter?.parameterName ?? 'N/A',
-            description: latest.parameter?.parameterValue ?? 'N/A'
-        };
-    } catch (err) {
-        console.error("Heavy Rain API Error:", err);
-        return null;
-    }
+    if (!process.env.WEATHER_API) throw new Error('未設定 WEATHER_API');
+    const url = new URL('https://opendata.cwa.gov.tw/api/v1/rest/datastore/W-C0033-002');
+    url.searchParams.set('Authorization', process.env.WEATHER_API);
+    url.searchParams.set('format', 'JSON');
+    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error('氣象署警特報查詢失敗');
+    return require('./rainAlerts').parseWarnings(await res.json());
 }
-
 
 module.exports = {
     getWeather,
