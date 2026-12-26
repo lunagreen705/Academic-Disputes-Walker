@@ -64,6 +64,7 @@ module.exports = {
             description: '查詢最新的地震速報',
             type: 1, // SUB_COMMAND
         },
+        { name: '豪大雨', description: '查詢全臺豪大雨特報、影響範圍和有效時間', type: 1 },
         {
             name: '颱風',
             description: '查詢最新的颱風資訊',
@@ -74,6 +75,15 @@ module.exports = {
     run: async (client, interaction) => {
         const subCommand = interaction.options.getSubcommand();
         await interaction.deferReply();
+
+        if (subCommand === '豪大雨') {
+            try {
+                const { bulletin } = require('../../utils/normal/rainAlerts');
+                return interaction.editReply(bulletin(await cwa.getHeavyRain()));
+            } catch {
+                return interaction.editReply({ content: '暫時無法取得特報，請直接查閱中央氣象署網站。' });
+            }
+        }
 
         // 天氣
         if (subCommand === '天氣') {

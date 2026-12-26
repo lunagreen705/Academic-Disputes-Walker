@@ -150,8 +150,7 @@ function getTodayDateStr() {
     return `${local.getFullYear()}-${(local.getMonth() + 1).toString().padStart(2, '0')}-${local.getDate().toString().padStart(2, '0')}`;
 }
 
-function ensureUserData(userId) {
-    const today = getTodayDateStr();
+function ensureUserData(userId, today = getTodayDateStr()) {
     let changed = false;
 
     if (!userAffectionData[userId]) {
@@ -183,14 +182,13 @@ function hasGreetedToday(userId) {
     return userAffectionData[userId].greetCountToday > 0;
 }
 
-function getGreetCount(userId) {
-    ensureUserData(userId);
+function getGreetCount(userId, today = getTodayDateStr()) {
+    ensureUserData(userId, today);
     return userAffectionData[userId].greetCountToday;
 }
 
-function addAffection(userId, amount = 1) {
-    const today = getTodayDateStr();
-    const changed = ensureUserData(userId);
+function addAffection(userId, amount = 1, today = getTodayDateStr()) {
+    const changed = ensureUserData(userId, today);
     const user = userAffectionData[userId];
     let changedDuringAdd = false;
     let secret = null;
@@ -227,8 +225,8 @@ function addAffection(userId, amount = 1) {
 }
 
 function getAffection(userId) {
-    ensureUserData(userId);
-    return userAffectionData[userId].affection ?? 0;
+    // Reading a balance must not reset a daily claim, even across midnight.
+    return userAffectionData[userId]?.affection ?? 0;
 }
 
 function getAffectionLevel(affection) {
@@ -279,6 +277,7 @@ function getAffectionLeaderboard(limit) {
 // === 匯出模組 ===
 module.exports = {
     saveData,
+    getTodayDateStr,
     hasGreetedToday,
     getGreetCount,
     addAffection,

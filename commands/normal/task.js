@@ -9,42 +9,51 @@ const {
 const schedulerManager = require('../../utils/normal/schedulerManager');
 const config = require("../../config.js");
 const chrono = require('chrono-node');
-const { DateTime } = require('luxon');
 const { randomUUID } = require('crypto');
 
 // 建立自訂中文解析器
 const customChrono = chrono.zh.casual.clone();
 
-// 將中文時間轉換成 cron 表達式
-function parseWhenToCron(whenStr) {
-    const nowInTaipei = DateTime.now().setZone('Asia/Taipei').toJSDate();
-
-    // 處理 "每天"
-    if (/每天/.test(whenStr)) {
-        const parsedResult = customChrono.parse(whenStr, nowInTaipei, { forwardDate: true });
-        if (!parsedResult || parsedResult.length === 0) return null;
-        const hour = parsedResult[0].start.get('hour');
-        const minute = parsedResult[0].start.get('minute');
-        return `${minute} ${hour} * * *`;
+// Keep the target instant as well as the human-facing cron. chrono receives
+// Taipei's UTC offset even on a host configured for UTC.
+function parseSchedule(whenStr, now = new Date()) {
+    const text = whenStr.trim();
+    const relative = text.match(/^(\d+)\s*(分鐘|分|小時|天)後$/);
+    let nextAt;
+    if (relative) {
+        const factor = { 分鐘: 60000, 分: 60000, 小時: 3600000, 天: 86400000 };
+        nextAt = now.getTime() + Number(relative[1]) * factor[relative[2]];
+    } else {
+        const weekly = text.match(/每(?:週|星期)([日天一二三四五六])/);
+        const daily = text.includes('每天');
+        if (!weekly && /每週|每星期/.test(text)) return null;
+        const input = text.replace(/每天|每(?:週|星期)[日天一二三四五六]/, '').trim();
+        const explicitTime = input.match(/^(\d{1,2}):(\d{2})$/);
+        const start = explicitTime ? null :
+            customChrono.parse(input, { instant: now, timezone: 480 }, { forwardDate: true })[0]?.start;
+        if (!start && !explicitTime) return null;
+        const hour = explicitTime ? Number(explicitTime[1]) : start.get('hour');
+        const minute = explicitTime ? Number(explicitTime[2]) : start.get('minute');
+        if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+        if (weekly || daily) {
+            const weekday = weekly ? '日一二三四五六'.indexOf(weekly[1].replace('天', '日')) : '*';
+            return { cronExpression: `${minute} ${hour} * * ${weekday}`, recurring: true };
+        }
+        if (explicitTime) {
+            const taipei = new Date(now.getTime() + 8 * 3600000);
+            taipei.setUTCHours(hour, minute, 0, 0);
+            nextAt = taipei.getTime() - 8 * 3600000;
+            if (nextAt <= now.getTime()) nextAt += 86400000;
+        } else {
+            nextAt = Date.UTC(start.get('year'), start.get('month') - 1, start.get('day'), hour - 8, minute, start.get('second') || 0);
+        }
     }
-
-    // 處理 "每週"
-    const weeklyMatch = whenStr.match(/每(週|星期)([一二三四五六日])/);
-    if (weeklyMatch) {
-        const dayOfWeekMap = { '日': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6 };
-        const dayOfWeek = dayOfWeekMap[weeklyMatch[2]];
-        const parsedResult = customChrono.parse(whenStr, nowInTaipei, { forwardDate: true });
-        if (!parsedResult || parsedResult.length === 0) return null;
-        const hour = parsedResult[0].start.get('hour');
-        const minute = parsedResult[0].start.get('minute');
-        return `${minute} ${hour} * * ${dayOfWeek}`;
-    }
-
-    // 處理單次時間
-    const results = customChrono.parse(whenStr, nowInTaipei, { forwardDate: true });
-    if (results.length === 0) return null;
-    const targetDate = results[0].start.date();
-    return `${targetDate.getMinutes()} ${targetDate.getHours()} ${targetDate.getDate()} ${targetDate.getMonth() + 1} *`;
+    const local = new Date(nextAt + 8 * 3600000);
+    if (!Number.isFinite(local.getTime()) || nextAt <= now.getTime()) return null;
+    return {
+        cronExpression: `${local.getUTCMinutes()} ${local.getUTCHours()} ${local.getUTCDate()} ${local.getUTCMonth() + 1} *`,
+        nextAt, recurring: false
+    };
 }
 
 // 設定提醒
@@ -52,21 +61,22 @@ async function handleSet(interaction, userId) {
     const { client, options } = interaction;
     await interaction.deferReply({ ephemeral: true });
 
-    const message = options.getString('message');
+    const message = options.getString('message').trim();
+    if (!message || message.length > 1800) return interaction.editReply({ content: '提醒內容限 1 到 1800 字。' });
     const whenStr = options.getString('when');
-    const isRecurring = /每天|每週|每星期/.test(whenStr);
-    const cronExpression = parseWhenToCron(whenStr);
+    const schedule = parseSchedule(whenStr);
 
-    if (!cronExpression) {
+    if (!schedule) {
         return interaction.editReply({
             content: '❌ 無法理解您輸入的時間格式。\n請試試看：`10分鐘後`, `明天早上9點`, `每天晚上10:30` 或 `每週五 20:00`',
         });
     }
 
+    const { recurring: isRecurring, nextAt, cronExpression } = schedule;
     const taskConfig = {
         id: randomUUID().slice(0, 8),
         name: message.length > 30 ? message.substring(0, 27) + '...' : message,
-        cronExpression: cronExpression,
+        cronExpression, nextAt,
         action: 'sendDirectMessage',
         enabled: true,
         timezone: 'Asia/Taipei',
@@ -81,11 +91,17 @@ async function handleSet(interaction, userId) {
         const successEmbed = new EmbedBuilder()
             .setColor('#57F287')
             .setTitle('✅ 提醒設定成功！')
-            .setDescription(`我將會透過私訊提醒您。${!isRecurring ? '\n\n**此提醒將在執行一次後自動刪除。**' : ''}`);
+            .setDescription(`我將會透過私訊提醒您。${!isRecurring ? '\n\n**私訊成功送達後才會刪除此提醒。**' : ''}`);
         await interaction.editReply({ embeds: [successEmbed] });
     } else {
         await interaction.editReply({ content: '❌ 操作失敗，請稍後再試。' });
     }
+}
+
+function pageOf(interaction, tasks) {
+    const pages = Math.ceil(tasks.length / 20) || 1;
+    const page = Math.min(interaction.options.getInteger('page') || 1, pages);
+    return { rows: tasks.slice((page - 1) * 20, page * 20), label: `第 ${page}/${pages} 頁` };
 }
 
 // 列出所有提醒
@@ -96,12 +112,13 @@ async function handleList(interaction, userId) {
         return interaction.reply({ content: 'ℹ️ 您目前沒有設定任何個人提醒。', ephemeral: true });
     }
 
+    const { rows, label } = pageOf(interaction, userTasks);
     const embed = new EmbedBuilder()
         .setColor(config.embedColor)
         .setAuthor({ name: `${interaction.user.username} 的個人提醒` })
-        .setDescription('以下是您設定的所有排程提醒。');
+        .setDescription(label + '，可使用 page 選擇頁碼。');
 
-    userTasks.forEach(task => {
+    rows.forEach(task => {
         let occurrenceInfo = '';
         if (task.occurrence_count) {
             occurrenceInfo = ` (已執行 ${task.executedCount || 0}/${task.occurrence_count} 次)`;
@@ -109,6 +126,8 @@ async function handleList(interaction, userId) {
             occurrenceInfo = ` (結束於 ${task.end_date})`;
         }
 
+        if (task.nextAt) occurrenceInfo += `\n下次時間 <t:${Math.floor((task.retryAt || task.nextAt) / 1000)}:F>`;
+        if (task.failure) occurrenceInfo += `\n⚠️ ${task.failure}（${task.failures || 0} 次）${task.enabled ? '，等待重試' : '，請修正後用 /task toggle 恢復'}`;
         embed.addFields({
             name: `${task.enabled ? '🟢' : '🔴'} ${task.name}`,
             value: `ID: \`${task.id}\`\n排程: \`${task.cronExpression}\`${occurrenceInfo}`,
@@ -127,8 +146,8 @@ async function handleInteractiveMenu(interaction, userId, action) {
         return interaction.reply({ content: `ℹ️ 您目前沒有可${actionVerb[action]}的提醒。`, ephemeral: true });
     }
 
-    // ✨【核心修改處】✨
-    const options = userTasks.map(task => {
+    const { rows, label } = pageOf(interaction, userTasks);
+    const options = rows.map(task => {
         // 優先使用 task.name，若無則從 args.message 提取提醒內容
         let displayLabel = task.name;
         if (task.args?.message) {
@@ -142,7 +161,7 @@ async function handleInteractiveMenu(interaction, userId, action) {
         }
 
         return {
-            label: displayLabel,
+            label: displayLabel.trim() || task.id,
             description: `排程: ${task.cronExpression}`, // 描述改為顯示排程時間
             value: task.id, // value 必須是唯一的 ID
             emoji: task.enabled ? '🟢' : '🔴',
@@ -155,7 +174,7 @@ async function handleInteractiveMenu(interaction, userId, action) {
         .addOptions(options);
 
     const row = new ActionRowBuilder().addComponents(selectMenu);
-    await interaction.reply({ content: `請從下方選單選擇您想${actionVerb[action]}的提醒：`, components: [row], ephemeral: true });
+    await interaction.reply({ content: `${label}，請選擇要${actionVerb[action]}的提醒。可使用 page 選擇頁碼。`, components: [row], ephemeral: true });
 }
 
 // 下拉選單互動處理
@@ -209,6 +228,7 @@ async function handleSelectMenu(client, interaction, actionType, userIdFromCusto
         const success = await schedulerManager.addOrUpdateTask(client, client.taskActionFunctions, {
             ...currentTask,
             enabled: newEnabled,
+            ...(newEnabled && { failures: 0, failure: null, retryAt: null }),
         });
         const msg = success ? `✅ 提醒已成功${newEnabled ? '啟用' : '暫停'}。` : '❌ 操作失敗，請稍後再試。';
         return interaction.editReply({ content: msg });
@@ -230,36 +250,40 @@ async function handleModalSubmit(client, interaction, actionType, taskId, userId
         return interaction.editReply({ content: '❌ 找不到要編輯的提醒。' });
     }
 
-    const newMessage = interaction.fields.getTextInputValue('editMessageInput');
-    const newWhenStr = interaction.fields.getTextInputValue('editWhenInput');
-    let newCronExpression = currentTask.cronExpression; // 預設為舊時間
+    const newMessage = interaction.fields.getTextInputValue('editMessageInput').trim();
+    if (!newMessage.trim() || newMessage.length > 1800) return interaction.editReply({ content: '提醒內容限 1 到 1800 字。' });
+    const newWhenStr = interaction.fields.getTextInputValue('editWhenInput').trim();
+    let schedule;
     let isRecurring = !currentTask.occurrence_count;
 
     // 只有在使用者輸入了新時間時才進行解析
     if (newWhenStr) {
-        newCronExpression = parseWhenToCron(newWhenStr);
-        if (!newCronExpression) {
+        schedule = parseSchedule(newWhenStr);
+        if (!schedule) {
             return interaction.editReply({
                 content: '❌ 無法理解您輸入的新時間格式。\n請試試看：`10分鐘後`, `明天早上9點`, `每天晚上10:30` 或 `每週五 20:00`',
             });
         }
-        isRecurring = /每天|每週|每星期/.test(newWhenStr);
+        isRecurring = schedule.recurring;
     }
 
     const updatedTaskConfig = {
         ...currentTask,
         name: newMessage.length > 30 ? newMessage.substring(0, 27) + '...' : newMessage,
-        cronExpression: newCronExpression,
+        ...(schedule && { cronExpression: schedule.cronExpression, nextAt: schedule.nextAt,
+            failures: 0, failure: null, retryAt: null }),
         args: { message: `⏰ **排程提醒**：\n\n>>> ${newMessage}` },
     };
 
-    // 根據是否循環來更新執行次數設定
-    if (isRecurring) {
-        delete updatedTaskConfig.occurrence_count;
-        delete updatedTaskConfig.executedCount;
-    } else {
-        updatedTaskConfig.occurrence_count = 1;
-        updatedTaskConfig.executedCount = 0;
+    // 只改文案時保留原本的執行次數。
+    if (newWhenStr) {
+        if (isRecurring) {
+            delete updatedTaskConfig.occurrence_count;
+            delete updatedTaskConfig.executedCount;
+        } else {
+            updatedTaskConfig.occurrence_count = 1;
+            updatedTaskConfig.executedCount = 0;
+        }
     }
 
     const success = await schedulerManager.addOrUpdateTask(client, client.taskActionFunctions, updatedTaskConfig);
@@ -268,12 +292,14 @@ async function handleModalSubmit(client, interaction, actionType, taskId, userId
         const successEmbed = new EmbedBuilder()
             .setColor('#57F287')
             .setTitle('✅ 提醒編輯成功！')
-            .setDescription(`提醒 \`${taskId}\` 已更新。${!isRecurring ? '\n\n**此提醒將在執行一次後自動刪除。**' : ''}`);
+            .setDescription(`提醒 \`${taskId}\` 已更新。${!isRecurring ? '\n\n**私訊成功送達後才會刪除此提醒。**' : ''}`);
         await interaction.editReply({ embeds: [successEmbed] });
     } else {
         await interaction.editReply({ content: '❌ 編輯失敗，請稍後再試。' });
     }
 }
+
+const pageOptions = [{ name: 'page', description: '頁碼，每頁 20 筆', type: 4, min_value: 1, required: false }];
 
 // 指令主體
 module.exports = {
@@ -281,11 +307,11 @@ module.exports = {
     description: "設定管理個人排程提醒",
     permissions: "0x0000000000000800",
     options: [
-        { name: 'set', description: '設定個人提醒', type: 1, options: [ { name: 'message', description: '提醒內容', type: 3, required: true }, { name: 'when', description: '什麼時候提醒？例如: "明天早上9點", "10分鐘後"', type: 3, required: true } ] },
-        { name: 'list', description: '列出所有提醒', type: 1 },
-        { name: 'delete', description: '刪除提醒', type: 1 },
-        { name: 'toggle', description: '暫停或啟用提醒', type: 1 },
-        { name: 'edit', description: '編輯提醒', type: 1 }
+        { name: 'set', description: '設定個人提醒', type: 1, options: [ { name: 'message', description: '提醒內容', type: 3, required: true, max_length: 1800 }, { name: 'when', description: '什麼時候提醒？例如: "明天早上9點", "10分鐘後"', type: 3, required: true } ] },
+        { name: 'list', description: '列出所有提醒', type: 1, options: pageOptions },
+        { name: 'delete', description: '刪除提醒', type: 1, options: pageOptions },
+        { name: 'toggle', description: '暫停或啟用提醒', type: 1, options: pageOptions },
+        { name: 'edit', description: '編輯提醒', type: 1, options: pageOptions }
     ],
     async run(client, interaction) {
         const subcommand = interaction.options.getSubcommand();

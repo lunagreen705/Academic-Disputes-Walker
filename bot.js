@@ -10,7 +10,6 @@ const config = require("./config.js");
 const colors = require("./UI/colors/colors");
 
 //========== 載入模組 ==========
-const { initTelegramBot } = require('./utils/Tg/TrManager.js');
 const { initializePlayer } = require("./utils/music/player.js");
 const { connectToDatabase, getCollections } = require("./utils/db/mongodb"); 
 // ========================================================
@@ -87,6 +86,7 @@ function loadCommands(dir) {
           run: command.run,
           handleButton: command.handleButton || null,
           handleSelectMenu: command.handleSelectMenu || null,
+          handleModalSubmit: command.handleModalSubmit || null,
         });
         console.log(`${colors.cyan}[ COMMAND ]${colors.reset} 已載入指令：${colors.yellow}${command.name}${colors.reset}`);
       } catch (err) {
@@ -100,6 +100,13 @@ loadCommands(path.join(__dirname, config.commandsDir));
 
 // ========== Bot Ready  ==========
 
+// Telegram 的輪詢可能長時間不結束，不能阻塞 Discord 排程。
+async function startTelegram(client) {
+  const { initTelegramBot } = require('./utils/Tg/TrManager.js');
+  const tgBot = initTelegramBot(client);
+  if (tgBot) await tgBot.startPolling();
+}
+
 client.once("clientReady", async () => {
   console.log('\n' + '─'.repeat(40));
   console.log(`${colors.magenta}${colors.bright}🤖 DISCORD BOT STATUS${colors.reset}`);
@@ -107,7 +114,6 @@ client.once("clientReady", async () => {
   console.log(`${colors.cyan}[ SYSTEM ]${colors.reset} ${colors.green}Client logged as ${colors.yellow}${client.user.tag}${colors.reset}`);
   console.log(`${colors.cyan}[ MUSIC ]${colors.reset} ${colors.green}Riffy Music System Ready 🎵${colors.reset}`);
   console.log(`${colors.cyan}[ TIME ]${colors.reset} ${colors.green}${new Date().toISOString().replace('T', ' ').split('.')[0]}${colors.reset}`);
-  console.log(`${colors.cyan}[ TELEGRAM ]${colors.reset} ${colors.green}TG Bot 同步運行中 🤖${colors.reset}`);
   client.riffy.init(client.user.id);
 
   
@@ -130,14 +136,15 @@ client.once("clientReady", async () => {
         // ===            初始化牌堆              ===
         // =========================================================
         deckManager.loadDecks(); // 牌堆系統
+        require('./utils/entertainment/morningRewards').startRetries();
         console.log(`${colors.cyan}[ SYSTEMS ]${colors.reset} ${colors.green}所有主要功能模組已準備就緒 ✅${colors.reset}`);
 
         // =========================================================
         // ===            初始化TG              ===
         // =========================================================
-        const tgBot = initTelegramBot(client);
-
-        await tgBot.startPolling();
+        startTelegram(client).catch(err => {
+            console.error('[ TELEGRAM ] 啟動或輪詢失敗：', err.message);
+        });
 
         // =========================================================
         // ===            初始化排程器              ===
@@ -157,7 +164,7 @@ client.once("clientReady", async () => {
 
         // 調用 schedulerManager 裡的函式發送排行榜
         // limit 用來指定顯示前幾名
-        schedulerManager.postAffectionLeaderboard(client, channelId, task.args?.limit);
+        return schedulerManager.postAffectionLeaderboard(client, channelId, task.args?.limit);
     },
 
     /**
@@ -170,29 +177,22 @@ client.once("clientReady", async () => {
         const channelId = task.args?.channelId;
 
         // 調用 schedulerManager 裡的函式發送天氣和空品
-        schedulerManager.postWeatherAndAirQuality(client, channelId);
+        return schedulerManager.postWeatherAndAirQuality(client, channelId);
             },
 
             /**
              * 發送私訊給建立任務的使用者 
              */
             'sendDirectMessage': async (task, client) => {
-                console.log(`[ACTION] 嘗試向使用者 ID: ${task.userId} 傳送私訊，內容為: ${task.args?.message}`);
-                try {
-                    const user = await client.users.fetch(task.userId);
-                    if (user) {
-                        const message = task.args?.message || `這是一則來自 ${client.user.username} 的排程提醒！`;
-                        await user.send(message);
-                        console.log(`[ACTION] 成功向使用者 ID: ${task.userId} 傳送私訊`);
-                    } else {
-                        console.error(`[ACTION] 找不到使用者 ID: ${task.userId}，無法傳送私訊。`);
-                    }
-                } catch (error) {
-                    console.error(`${colors.red}[Action:sendDirectMessage]${colors.reset} ❌ 發送私訊失敗 (任務ID: ${task.id}, 使用者ID: ${task.userId}):`, error.message);
-                    if (error.code === 50007) { 
-                        console.error(`[Action:sendDirectMessage] 錯誤碼 50007: 這通常表示使用者關閉了來自伺服器成員的私訊，或者機器人被該使用者封鎖了。`);
-                    }
-                }
+                const user = await client.users.fetch(task.userId);
+                if (!user || !task.args?.message) throw new Error('無法傳送此提醒');
+                // Let the scheduler decide when to retry. Do not log private text.
+                return user.send({
+                    content: task.args.message,
+                    allowedMentions: { parse: [] },
+                    nonce: task.id + '-' + task.nextAt,
+                    enforceNonce: true
+                });
             }
         };
         
