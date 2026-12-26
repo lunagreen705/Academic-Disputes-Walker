@@ -1,5 +1,5 @@
 'use strict';
-const { EmbedBuilder, ApplicationCommandOptionType: T } = require('discord.js');
+const { EmbedBuilder, ApplicationCommandOptionType: T, MessageFlags, ButtonStyle, ComponentType } = require('discord.js');
 const config = require('../../config');
 const inventory = require('../../utils/entertainment/inventoryManager');
 const decks = require('../../utils/entertainment/deckManager');
@@ -7,7 +7,7 @@ const PAGE_SIZE = 10;
 const label = type => type === 'title' ? '🏅 稱號' : '📦 物品';
 const escape = s => String(s).replace(/[\\`*_~|>]/g, '\\$&');
 const userOption = (required = false) => ({ name: '對象', description: '選擇玩家', type: T.User, required });
-const pageOption = { name: '頁碼', description: '選擇頁數，從 1 開始', type: T.Integer, min_value: 1, max_value: 50 };
+const views = new Map([['查看', undefined], ['物品', 'item'], ['稱號', 'title']]);
 const idOption = (name = '編號', description = '輸入名稱或完整編號') => ({ name, description, type: T.String, required: true, autocomplete: true });
 const sub = (name, description, options = []) => ({ name, description, type: T.Subcommand, options });
 function expireReply(interaction) {
@@ -25,22 +25,48 @@ function embed(title, description) { return new EmbedBuilder().setColor(config.e
 function line(item, equipped) { return `${label(item.type)}${item.rarity ? '【' + item.rarity + '】' : ''} **${escape(item.name)}**${item.id === equipped ? '（已裝備）' : ''}\n編號：\`${item.id}\``; }
 function tradeLine(t) { return `\`${t._id}\`\n<@${t.from}> 提供 ${escape(t.give.name)} ⇄ <@${t.to}> 提供 ${escape(t.want.name)}\n截止：<t:${Math.floor(+t.expiresAt / 1000)}:R>`; }
 function owners() { const ids = config.ownerID; return Array.isArray(ids) ? ids.map(String) : typeof ids === 'string' ? ids.split(/[\s,]+/).filter(Boolean) : []; }
-function optionValue(interaction, name) { return interaction.options.get(name)?.value; }
+async function inventoryPage(user, command, requested) {
+    const { items, equippedTitle } = await inventory.list(user.id, views.get(command));
+    const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+    const page = Math.min(pages, Math.max(1, requested));
+    const view = items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    const button = (label, destination) => ({
+        type: ComponentType.Button, style: ButtonStyle.Secondary, label,
+        custom_id: `背包|${user.id}|${command}|${destination}`,
+        disabled: destination < 1 || destination > pages
+    });
+    return {
+        embeds: [embed(`🎒 ${user.username}｜${command}`, view.map(x => line(x, equippedTitle)).join('\n\n'))
+            .setFooter({ text: `第 ${page}/${pages} 頁・${items.length} 件｜僅本人可翻頁` })],
+        components: pages > 1 ? [{ type: ComponentType.ActionRow, components: [
+            button('上一頁', page - 1), button('下一頁', page + 1)
+        ] }] : []
+    };
+}
 module.exports = {
     name: '背包', description: '查詢基地收藏、裝備稱號與交換收藏品。', permissions: '0x0000000000000800',
     options: [
-        sub('查看', '查看全部收藏', [userOption(), pageOption]),
-        sub('物品', '查看異常物品', [userOption(), pageOption]),
-        sub('稱號', '查看已取得的稱號', [userOption(), pageOption]),
-        sub('詳情', '查看收藏品詳細資訊', [idOption(), userOption()]),
+        sub('查看', '查看全部收藏'),
+        sub('物品', '查看異常物品'),
+        sub('稱號', '查看已取得的稱號'),
+        sub('詳情', '查看收藏品詳細資訊', [idOption()]),
         sub('裝備', '裝備一個持有的稱號', [idOption()]),
         sub('卸下', '卸下目前稱號'),
-        sub('交易', '提出一對一收藏品交換', [userOption(true), idOption('提供', '你願意交換的收藏品'), idOption('索取', '對方要交換的收藏品')]),
+        sub('交易', '提出一對一收藏品交換', [userOption(true), idOption('提供', '你願意交換的收藏品'), { name: '索取', description: '輸入對方分享的完整收藏品編號', type: T.String, required: true }]),
         sub('交易列表', '查看最近的待處理交換'),
         sub('接受', '接受別人向你提出的交易', [idOption('交易編號')]),
         sub('取消', '取消或拒絕一筆待處理交易', [idOption('交易編號')]),
         sub('測試發放', '僅 Bot 擁有者測試背包', [userOption(true), { name: '種類', description: '要發放的測試收藏品', type: T.String, required: true, choices: [{ name: '異常物品', value: 'item' }, { name: '隨機稱號', value: 'title' }] }])
     ],
+    async handleButton(interaction) {
+        const [, owner, command, page] = interaction.customId.split('|');
+        if (owner !== interaction.user.id || !views.has(command) || !/^\d{1,4}$/.test(page)) {
+            return interaction.reply({ content: '只能操作自己的背包。', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferUpdate();
+        const result = await inventoryPage(interaction.user, command, Number(page));
+        await interaction.editReply(result);
+    },
     async autocomplete(interaction) {
         try {
             const userId = interaction.user.id;
@@ -52,10 +78,8 @@ module.exports = {
                 const records = await inventory.listTrades(userId, command === '接受');
                 choices = records.map(x => ({ name: `${x.give.name} ⇄ ${x.want.name} (${x._id.slice(-6)})`.slice(0, 100), value: x._id }));
             } else {
-                const other = optionValue(interaction, '對象');
-                if (command === '交易' && focused.name === '索取' && !other) return interaction.respond([]);
-                const target = (command === '交易' && focused.name === '索取') || command === '詳情' ? other || userId : userId;
-                const { items, equippedTitle } = await inventory.list(target, command === '裝備' ? 'title' : undefined);
+                if (focused.name === '索取') return interaction.respond([]);
+                const { items, equippedTitle } = await inventory.list(userId, command === '裝備' ? 'title' : undefined);
                 choices = items.filter(x => command !== '交易' || (x.tradeable !== false && x.id !== equippedTitle)).map(x => ({ name: `${label(x.type)} ${x.name} (${x.id.slice(-6)})`.slice(0, 100), value: x.id }));
             }
             await interaction.respond(choices.filter(x => x.name.toLowerCase().includes(q) || x.value.includes(q)).slice(0, 25));
@@ -68,25 +92,16 @@ module.exports = {
         const command = interaction.options.getSubcommand();
         const userId = interaction.user.id;
         const options = interaction.options;
-        // All subcommands share one public, short-lived reply.
         await interaction.deferReply();
         try {
             let result;
             switch (command) {
                 case '查看': case '物品': case '稱號': {
-                    const target = options.getUser('對象') || interaction.user;
-                    const type = command === '物品' ? 'item' : command === '稱號' ? 'title' : undefined;
-                    const { items, equippedTitle } = await inventory.list(target.id, type);
-                    const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
-                    const page = options.getInteger('頁碼') || 1;
-                    if (page > pages) throw new inventory.InventoryError(`目前只有 ${pages} 頁。`);
-                    const view = items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-                    result = { embeds: [embed(`🎒 ${target.username}｜${command}`, view.map(x => line(x, equippedTitle)).join('\n\n')).setFooter({ text: `第 ${page}/${pages} 頁・${items.length} 件｜名稱可在編號欄位搜尋` })] };
+                    result = await inventoryPage(interaction.user, command, 1);
                     break;
                 }
                 case '詳情': {
-                    const target = options.getUser('對象') || interaction.user;
-                    const item = await inventory.inspect(target.id, options.getString('編號', true));
+                    const item = await inventory.inspect(userId, options.getString('編號', true));
                     result = { embeds: [embed(escape(item.name), `${label(item.type)}${item.rarity ? '【' + item.rarity + '】' : ''}\n編號：\`${item.id}\`\n取得時間：<t:${Math.floor(+item.createdAt / 1000)}:F>\n可交易：${item.tradeable === false ? '否' : '是'}\n來源：${escape(item.source || '未知')}`)] };
                     break;
                 }
