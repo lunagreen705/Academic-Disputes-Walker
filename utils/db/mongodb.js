@@ -22,7 +22,8 @@ let tgSubscribersCollection;
 let trpgDb;
 let cocCharacterCollection;
 let trpgSessionLogCollection;
-let trpgLogStateCollection; // <--- 新增這一行：用於儲存日誌狀態
+let trpgLogStateCollection;
+let trpgLogEntryCollection;
 // ------------------------------------
 
 // --- Google OAuth2 Token 相關變數 ---
@@ -58,7 +59,8 @@ async function connectToDatabase() {
         trpgDb = client.db("TRPG-CoC-Records");
         cocCharacterCollection = trpgDb.collection("CoCCharacters");
         trpgSessionLogCollection = trpgDb.collection("TRPGSessions");
-        trpgLogStateCollection = trpgDb.collection("TRPGLogStates"); // <--- 新增這一行：初始化集合
+        trpgLogStateCollection = trpgDb.collection("TRPGLogStates");
+        trpgLogEntryCollection = trpgDb.collection("TRPGLogEntries");
 
         // --- 初始化 Google OAuth2 Token 相關資料庫和集合 ---
         googleDb = client.db("google");
@@ -91,7 +93,7 @@ async function connectToDatabase() {
  * @returns {Object} 包含所有集合的物件
  */
 function getCollections() {
-    if (!playlistCollection || !autoplayCollection || !cocCharacterCollection || !trpgSessionLogCollection || !googleTokensCollection || !trpgLogStateCollection) { // <--- 新增檢查
+    if (!playlistCollection || !autoplayCollection || !cocCharacterCollection || !trpgSessionLogCollection || !googleTokensCollection || !trpgLogStateCollection || !trpgLogEntryCollection) {
         throw new Error("❌ One or more collections not initialized. Did you forget to call connectToDatabase() or did the connection fail?");
     }
     return {
@@ -102,7 +104,8 @@ function getCollections() {
         // 匯出 TRPG 相關集合
         cocCharacterCollection,
         trpgSessionLogCollection,
-        trpgLogStateCollection, 
+        trpgLogStateCollection,
+        trpgLogEntryCollection,
         // 匯出 TG 相關集合
         tgSubscribersCollection,
         // 匯出 Google 相關集合

@@ -1,6 +1,6 @@
 //commands/trpg/rd.js
 const { ApplicationCommandOptionType } = require('discord.js');
-const { rollDiceRd } = require('../../utils/trpgManager/cocManager/dice.js'); 
+const { rollDiceRd, hiddenOption, reasonOption } = require('../../utils/trpgManager/cocManager/dice.js');
 
 module.exports = {
     name: "rd",
@@ -11,9 +11,10 @@ module.exports = {
         {
             name: 'num',
             description: '骰子面數 (1-10000)',
-            type: ApplicationCommandOptionType.String, 
+            type: ApplicationCommandOptionType.String,
             required: true,
-        }
+        },
+        reasonOption, hiddenOption
     ],
 
     run: async (client, interaction, lang) => {

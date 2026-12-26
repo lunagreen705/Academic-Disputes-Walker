@@ -1,10 +1,10 @@
 //commands/trpg/ra.js
 const { ApplicationCommandOptionType } = require('discord.js');
-const { rollAbilityRa } = require('../../utils/trpgManager/cocManager/dice.js'); 
+const { rollAbilityRa, checkOptions } = require('../../utils/trpgManager/cocManager/dice.js');
 
 module.exports = {
     name: "ra",
-    description: "技能檢定 (d100擲骰與目標值比較)",
+    description: "技能或能力檢定，省略目標值時使用本頻道的調查員卡",
     permissions: "0x0000000000000800",
 
     options: [
@@ -12,14 +12,18 @@ module.exports = {
             name: 'skill',
             description: '技能名稱',
             type: ApplicationCommandOptionType.String,
+            max_length: 200,
             required: true,
         },
         {
             name: 'target',
-            description: '目標數值 (0-100)',
+            description: '手動目標值 0–100，可省略以讀取調查員卡',
             type: ApplicationCommandOptionType.Integer,
-            required: true,
-        }
+            min_value: 0,
+            max_value: 100,
+            required: false,
+        },
+        ...checkOptions
     ],
 
     run: async (client, interaction, lang) => {

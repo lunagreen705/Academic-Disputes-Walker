@@ -1,146 +1,71 @@
-//commands/trpg/log.js
-const { EmbedBuilder, PermissionFlagsBits } = require('discord.js'); 
-const logModule = require('../../utils/trpgManager/logManager'); 
-const config = require('../../config');
+'use strict';
+const { ApplicationCommandOptionType: Type } = require('discord.js');
+const { handleLogCommand } = require('../../utils/trpgManager/logManager');
+
+function string(name, description, max = 100, required = false) {
+    return { name, description, type: Type.String, required, min_length: 1, max_length: max };
+}
+function flag(name, description) {
+    return { name, description, type: Type.Boolean };
+}
+const logName = string('log-name', '日誌名稱', 100, true);
+const current = { ...logName, required: false, description: '日誌名稱，預設為本頻道目前的日誌' };
+const chapter = string('chapter', '新場次的標題');
+const part = { name: 'part', description: '只選取指定場次，從 1 開始', type: Type.Integer, min_value: 1 };
+const includeOoc = flag('include-ooc', '包含用雙括號標註的場外對話');
+const legacy = flag('legacy', '查閱舊版伺服器日誌，限管理員或 Bot 擁有者');
+const share = flag('share', '分享至設定的輸出頻道，未設定時使用本頻道');
+const format = {
+    name: 'format', description: '檔案格式', type: Type.String,
+    choices: [{ name: 'Word', value: 'docx' }, { name: '離線 HTML', value: 'html' }, { name: '純文字', value: 'txt' }]
+};
+const rule = {
+    name: 'rule', description: '本頻道 /ra 預設房規', type: Type.String,
+    choices: [{ name: '原房規', value: 'original' }, { name: '分段房規', value: 'threshold' }]
+};
 
 module.exports = {
     name: 'log',
-    description: 'TRPG日誌記錄相關功能。',
+    description: '管理本頻道或討論串的 TRPG 日誌。',
     options: [
-        {
-            name: 'new',
-            description: '✅ 新建一份日誌，並且開始記錄。',
-            type: 1, // SUB_COMMAND
-            options: [
-                {
-                    name: 'log-name',
-                    description: '新日誌的名稱。',
-                    type: 3, // STRING
-                    required: true,
-                },
-            ],
-        },
-        {
-            name: 'on',
-            description: '▶️ 繼續記錄指定的日誌。',
-            type: 1, // SUB_COMMAND
-            options: [
-                {
-                    name: 'log-name',
-                    description: '要繼續記錄的日誌名稱（可選，預設為當前日誌）。',
-                    type: 3, // STRING
-                    required: false,
-                },
-            ],
-        },
-        {
-            name: 'off',
-            description: '⏸️ 暫停記錄當前日誌。',
-            type: 1, // SUB_COMMAND
-        },
-        {
-            name: 'halt',
-            description: '⏹️ 停止記錄當前日誌。',
-            type: 1, // SUB_COMMAND
-        },
-        {
-            name: 'end',
-            description: '🔚 停止記錄並產生染色器連結。',
-            type: 1, // SUB_COMMAND
-        },
-        {
-            name: 'list',
-            description: '📄 列出本群的所有日誌記錄。',
-            type: 1, // SUB_COMMAND
-        },
-        {
-            name: 'get',
-            description: '🔗 重新獲取指定日誌的渲染器連結。',
-            type: 1, // SUB_COMMAND
-            options: [
-                {
-                    name: 'log-name',
-                    description: '要獲取連結的日誌名稱。',
-                    type: 3, // STRING
-                    required: true,
-                },
-            ],
-        },
-        {
-            name: 'del',
-            description: '🗑️ 刪除指定的日誌。',
-            type: 1, // SUB_COMMAND
-            options: [
-                {
-                    name: 'log-name',
-                    description: '要刪除的日誌名稱。',
-                    type: 3, // STRING
-                    required: true,
-                },
-            ],
-        },
-        {
-            name: 'stat',
-            description: '📊 統計指定日誌的數據。',
-            type: 1, // SUB_COMMAND
-            options: [
-                {
-                    name: 'log-name',
-                    description: '要統計的日誌名稱（可選，預設為當前日誌）。',
-                    type: 3, // STRING
-                    required: false,
-                },
-            ],
-        },
-        {
-            name: 'export',
-            description: '📄 將指定的日誌匯出成 .docx 檔案。',
-            type: 1, // SUB_COMMAND
-            options: [
-                {
-                    name: 'log-name',
-                    description: '要匯出的日誌名稱。',
-                    type: 3, // STRING
-                    required: true,
-                },
-            ],
-        },
-    ],
+        ['new', '建立日誌並開始第一場。', [logName, chapter]],
+        ['on', '續錄並開啟下一場。', [current, chapter]],
+        ['off', '暫停，目前場次停止計時。'],
+        ['halt', '結束記錄，不分享日誌。'],
+        ['end', '結束並在本頻道分享日誌，預設為離線 HTML。', [format, share]],
+        ['status', '查看記錄狀態、補寫筆數與頻道設定。'],
+        ['retry', '立即嘗試補寫本頻道日誌。'],
+        ['config', '設定本頻道 KP、預設房規及分享頻道，限管理員或 Bot 擁有者。', [
+            { name: 'kp-role', type: Type.Role, description: '可管理本頻道日誌的身分組' },
+            { name: 'output', type: Type.Channel, channel_types: [0, 5], description: '指定分享頻道' },
+            rule, flag('reset', '先移除所有自訂設定，再套用本次設定')
+        ]],
+        ['parts', '查看場次起訖時間和公開書籤。', [current]],
+        ['list', '列出本頻道的日誌。', [legacy]],
+        ['get', '私下取得含日誌全文的連結或文字檔。', [logName, part, includeOoc, legacy]],
+        ['del', '將已結束的日誌移到回收桶。', [logName, { ...flag('confirm', '確定移至回收桶'), required: true }]],
+        ['trash', '列出本頻道可復原的日誌。'],
+        ['restore', '從回收桶復原日誌。', [logName]],
+        ['rename', '替已結束的日誌改名。', [logName, string('new-name', '新名稱', 100, true)]],
+        ['mark', '在目前場次加入公開書籤。', [string('text', '書籤內容', 120, true)]],
+        ['note', '寫入私人筆記，不會公開或匯出。', [string('text', '筆記內容', 1800, true)]],
+        ['notes', '只查閱自己寫的私人筆記。', [current, part]],
+        ['search', '搜尋日誌，私人筆記不列入結果。', [string('keyword', '搜尋文字', 100, true), current, part, includeOoc]],
+        ['stat', '統計公開檢定、發言、理智損失與場次時間。', [current, part, legacy]],
+        ['export', '私下匯出日誌，預設 Word，分享需另行指定。', [logName, format, part, includeOoc, share, legacy]],
+        ['merge', '依序合併匯出兩份日誌，保留原件。', [logName, string('other', '第二份日誌名稱', 100, true), format, includeOoc]]
+    ].map(([name, description, options]) => ({ type: Type.Subcommand, name, description, ...(options && { options }) })),
 
-    /**
-     * 執行斜線指令的函數
-     * @param {import('discord.js').Client} client
-     * @param {import('discord.js').CommandInteraction} interaction
-     * @param {object} lang - 語言文件
-     */
-    run: async (client, interaction, lang) => {
-        // 【修正點 2】修正後的權限檢查邏輯
-        const isOwner = config.ownerID.includes(interaction.user.id);
-        const hasPermission = interaction.member.permissions.has(PermissionFlagsBits.ManageMessages);
-
-        // 如果使用者既不是擁有者，也沒有管理訊息的權限，則拒絕
-        if (!isOwner && !hasPermission) {
-            return interaction.reply({
-                embeds: [
-                    new EmbedBuilder()
-                        .setColor('Red')
-                        .setDescription('❌ 您需要「管理訊息」權限或為機器人擁有者才能使用此指令。')
-                ],
-                ephemeral: true,
-            });
-        }
-
-        const subcommand = interaction.options.getSubcommand();
-        const logName = interaction.options.getString('log-name') || null;
-        
-        const sourceAdapter = {
-            guild: interaction.guild,
-            channel: interaction.channel,
-            user: interaction.user,
-            interaction: interaction,
-        };
-
-        // 確保等待後端模組執行完畢
-        await logModule.handleLogCommand(sourceAdapter, [subcommand, logName].filter(n => n !== null));
+    async run(client, interaction) {
+        const opts = interaction.options;
+        const legacy = opts.getBoolean('legacy') ?? false;
+        const name = opts.getString('log-name');
+        return handleLogCommand(interaction, opts.getSubcommand(), legacy ? name : name?.trim(), legacy, {
+            part: opts.getInteger('part'), chapter: opts.getString('chapter'), newName: opts.getString('new-name'),
+            includeOoc: opts.getBoolean('include-ooc'), text: opts.getString('text'), keyword: opts.getString('keyword'),
+            confirm: opts.getBoolean('confirm'), other: opts.getString('other')?.trim(), format: opts.getString('format'),
+            share: opts.getBoolean('share'), rule: opts.getString('rule'), reset: opts.getBoolean('reset'),
+            role: opts.getRole('kp-role'), output: opts.getChannel('output')
+        });
     }
 };

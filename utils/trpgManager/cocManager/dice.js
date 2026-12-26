@@ -1,157 +1,148 @@
-// dice.js
-const { EmbedBuilder } = require('discord.js');
-const config = require("../../../config.js"); 
-// --- 擲骰功能：/rd 指令的核心邏輯 ---
-async function rollDiceRd(interaction, numSidesString) {
-    const numSides = parseInt(numSidesString, 10);
+'use strict';
+const { EmbedBuilder, ApplicationCommandOptionType: Type } = require('discord.js');
+const config = require('../../../config.js');
+const { rollExpression, percentile, rollSingle, RollError, check, rules } = require('../roll');
+const { recordRoll, channelRule } = require('../logManager');
+const { CardError, targetFor } = require('../investigator');
+const { forPlayer } = require('../investigatorStore');
 
-    if (isNaN(numSides) || numSides <= 0 || numSides > 10000) {
-        const errorEmbed = new EmbedBuilder()
-            .setColor('#ff0000')
-            .setTitle('❌ 錯誤的數值')
-            .setDescription('請輸入一個 1 到 10000 之間的有效數字作為骰子面數。');
-        await interaction.reply({ embeds: [errorEmbed], ephemeral: true });
-        return;
-    }
+const hiddenOption = { name: 'hidden', type: Type.Boolean, description: '暗骰，只有你能看到，且不寫入團錄' };
+const reasonOption = { name: 'reason', type: Type.String, description: '這次擲骰的用途', max_length: 100 };
+const checkOptions = [
+    { name: 'bonus', type: Type.Integer, description: '獎勵或懲罰骰，預設不用', choices: [
+        { name: '獎勵 1 顆', value: 1 }, { name: '獎勵 2 顆', value: 2 },
+        { name: '懲罰 1 顆', value: -1 }, { name: '懲罰 2 顆', value: -2 }
+    ] },
+    { name: 'rule', type: Type.String, description: '本次檢定的房規，預設沿用頻道房規',
+        choices: Object.entries(rules).map(([value, name]) => ({ value, name })) },
+    hiddenOption
+];
 
-    const roll = Math.floor(Math.random() * numSides) + 1;
-
-    const embed = new EmbedBuilder()
-        .setColor(config.embedColor || '#0099ff')
-        .setTitle(`🎲 擲骰結果 (d${numSides})`)
-        .setDescription(`你擲出了：**${roll}**`);
-
-    await interaction.reply({ embeds: [embed] });
-}
-
-// --- 擲骰功能：/r 指令的核心邏輯 ---
-async function rollDiceR(interaction, expression) {
-    const processedExpression = expression.toLowerCase();
-
-    const diceMatch = processedExpression.match(/(\d+d\d+)/g);
-    const modifiersMatch = processedExpression.match(/([+\-])(\d+)/g);
-
-    if (!diceMatch || diceMatch.length === 0) {
-        const errorEmbed = new EmbedBuilder()
-            .setColor('#ff0000')
-            .setTitle('❌ 錯誤的表示法')
-            .setDescription('請使用正確的格式，至少需要包含一個骰子部分 (例如 `1d20`、`2d6+3`)。');
-        await interaction.reply({ embeds: [errorEmbed], ephemeral: true });
-        return;
-    }
-
-    let totalResult = 0;
-    let processDetails = [];
-
-    for (const dicePart of diceMatch) {
-        const [numDiceStr, numSidesStr] = dicePart.split('d');
-        const numDice = parseInt(numDiceStr, 10);
-        const numSides = parseInt(numSidesStr, 10);
-
-        if (numDice <= 0 || numDice > 100) {
-            const errorEmbed = new EmbedBuilder()
-                .setColor('#ff0000')
-                .setTitle('❌ 骰子數量無效')
-                .setDescription(`骰子數量必須在 1 到 100 之間 (${dicePart})。`);
-            await interaction.reply({ embeds: [errorEmbed], ephemeral: true });
-            return;
-        }
-        if (numSides <= 1 || numSides > 1000) {
-            const errorEmbed = new EmbedBuilder()
-                .setColor('#ff0000')
-                .setTitle('❌ 骰子面數無效')
-                .setDescription(`骰子面數必須在 2 到 1000 之間 (${dicePart})。`);
-            await interaction.reply({ embeds: [errorEmbed], ephemeral: true });
-            return;
-        }
-
-        let currentDiceSum = 0;
-        const individualRolls = [];
-        for (let i = 0; i < numDice; i++) {
-            const roll = Math.floor(Math.random() * numSides) + 1;
-            individualRolls.push(roll);
-            currentDiceSum += roll;
-        }
-        totalResult += currentDiceSum;
-        processDetails.push(`(${individualRolls.join(' + ')}) = ${currentDiceSum}`);
-    }
-
-    if (modifiersMatch) {
-        for (const modifierPart of modifiersMatch) {
-            const operator = modifierPart.charAt(0);
-            const modifierValue = parseInt(modifierPart.substring(1), 10);
-
-            if (operator === '+') {
-                totalResult += modifierValue;
-                processDetails.push(`+ ${modifierValue}`);
-            } else if (operator === '-') {
-                totalResult -= modifierValue;
-                processDetails.push(`- ${modifierValue}`);
-            }
-        }
-    }
-
-    const embed = new EmbedBuilder()
-        .setColor(config.embedColor || '#0099ff')
-        .setTitle(`🎲 通用擲骰：${expression.toUpperCase()}`)
-        .setDescription(
-            `**計算過程：** ${processDetails.join(' ')}\n` +
-            `\n**最終結果：${totalResult}**`
-        );
-
-    await interaction.reply({ embeds: [embed] });
-}
-
-// --- 擲骰功能：/ra 指令的核心邏輯 ---
-async function rollAbilityRa(interaction, skillName, targetValue) {
-    if (targetValue < 0 || targetValue > 100) {
-        const errorEmbed = new EmbedBuilder()
-            .setColor('#ff0000')
-            .setTitle('❌ 錯誤的數值')
-            .setDescription('目標數值必須在 0 到 100 之間。');
-        await interaction.reply({ embeds: [errorEmbed], ephemeral: true });
-        return;
-    }
-
-    const roll = Math.floor(Math.random() * 100) + 1;
-
-    let resultText = '';
-    let embedColor = config.embedColor || '#0099ff';
-
-    if (roll === 1) {
-        resultText = `**大成功！** (擲出 ${roll}) **你掌握了超出常理的運勢。局面已定，繼續推進！**`;
-        embedColor = '#8B0000'; // 深紅色
-    } else if (roll >= 96 && roll <= 100) {
-        resultText = `**大失敗！** (擲出 ${roll}) **完全的失控。你浪費了時間，現在局面更糟了。立即修正，否則後果自負。**`;
-        embedColor = '#000000'; // 黑色
-    } else if (roll <= Math.floor(targetValue / 5)) {
-        resultText = `**極限成功！** (擲出 ${roll}) **極致的精確。你的判斷無懈可擊，執行得完美。現在，把這優勢維持下去。**`;
-        embedColor = '#6A0DAD'; // 紫色
-    } else if (roll <= Math.floor(targetValue / 2)) {
-        resultText = `**艱難成功！** (擲出 ${roll}) **結果尚可。你克服了挑戰，但仍需提高效率。下次必須做得更好。**`;
-        embedColor = '#4B0082'; // 靛藍
-    } else if (roll <= targetValue) {
-        resultText = `**一般成功。** (擲出 ${roll}) **完成了任務。這是基本要求，沒有值得誇耀之處。**`;
-        embedColor = '#1E90FF'; // 道奇藍
-    } else {
-        resultText = `**失敗。** (擲出 ${roll}) **效率低下，未能達成目標。這不是一個可接受的結果。找出問題，重新評估。**`;
-        embedColor = '#CC0000'; // 深紅
-    }
-
-    const embed = new EmbedBuilder()
-        .setColor(embedColor)
-        .setTitle(`📊 ${skillName} 檢定 (d100)`)
-        .setDescription(
-            `擲骰結果：**${roll}** / 目標數值：**${targetValue}**\n\n` +
-            `${resultText}`
-        );
-
-    await interaction.reply({ embeds: [embed] });
-}
-
-// --- 模組匯出 ---
-module.exports = {
-    rollDiceRd,
-    rollDiceR,
-    rollAbilityRa,
+const grades = {
+    critical: ['大成功', '#8B0000', '你掌握了超出常理的運勢。局面已定，繼續推進！'],
+    fumble: ['大失敗', '#000000', '完全的失控。你浪費了時間，現在局面更糟了。立即修正，否則後果自負。'],
+    extreme: ['極限成功', '#6A0DAD', '極致的精確。你的判斷無懈可擊，執行得完美。現在，把這優勢維持下去。'],
+    hard: ['艱難成功', '#4B0082', '結果尚可。你克服了挑戰，但仍需提高效率。下次必須做得更好。'],
+    success: ['一般成功', '#1E90FF', '完成了任務。這是基本要求，沒有值得誇耀之處。'],
+    failure: ['失敗', '#CC0000', '效率低下，未能達成目標。這不是一個可接受的結果。找出問題，重新評估。']
 };
+
+function invalid(interaction, error) {
+    if (!(error instanceof RollError)) throw error;
+    return interaction.reply({ content: '❌ ' + error.message, ephemeral: true });
+}
+
+async function sendRoll(interaction, build, hidden, deferred) {
+    if (deferred) await interaction.deferReply({ ephemeral: hidden });
+    let payload;
+    try {
+        payload = await build();
+    } catch (error) {
+        const known = error instanceof CardError || error instanceof RollError;
+        if (!known) console.error('[TRPG] 無法取得調查員檢定結果', error.message);
+        const content = known ? error.message : '無法確認調查員資料，請用 /pc show 核對後再操作。';
+        if (deferred) await interaction.editReply({ content });
+        else await interaction.reply({ content, ephemeral: true });
+        return null;
+    }
+    let { title, description, entry, color = config.embedColor || '#0099ff' } = payload;
+    const reason = interaction.options.getString('reason')?.trim();
+    if (reason) {
+        description = `用途：${reason}\n${description}`;
+        entry.text = `用途：${reason}\n${entry.text}`;
+        entry.reason = reason;
+    }
+    const embed = new EmbedBuilder().setColor(color).setTitle((hidden ? '🔒 ' : '') + title).setDescription(description);
+    if (deferred) await interaction.editReply({ embeds: [embed] });
+    else await interaction.reply({ embeds: [embed], ephemeral: hidden });
+    return entry;
+}
+
+async function publish(interaction, build, deferred = false) {
+    const hidden = interaction.options.getBoolean('hidden') === true;
+    const sent = sendRoll(interaction, build, hidden, deferred);
+    if (hidden) {
+        await sent;
+        return;
+    }
+    await Promise.all([sent, recordRoll(interaction, sent)]);
+}
+
+async function rollDiceRd(interaction, input) {
+    let roll;
+    try { roll = rollSingle(input); } catch (error) { return invalid(interaction, error); }
+    const text = `D${roll.faces} = ${roll.total}`;
+    return publish(interaction, () => ({
+        title: `🎲 擲骰結果 (d${roll.faces})`, description: `你擲出了：**${roll.total}**`,
+        entry: { type: 'roll', command: 'rd', ...roll, text }
+    }));
+}
+
+function describeGroup(group) {
+    if (group.candidates) {
+        const kind = group.modifier > 0 ? '獎勵' : '懲罰';
+        return `${kind}骰 ×${Math.abs(group.modifier)} [${group.candidates.join(', ')}] → ${group.total}`;
+    }
+    const kept = group.kept ? ` → 保留 [${group.kept.join(', ')}]` : '';
+    return `${group.rolls.length}D${group.faces} [${group.rolls.join(', ')}]${kept} = ${group.total}`;
+}
+
+async function rollDiceR(interaction, input) {
+    let roll;
+    try { roll = rollExpression(input); } catch (error) { return invalid(interaction, error); }
+    const { expression, results } = roll;
+    const details = results.map((row, i) => {
+        const prefix = results.length > 1 ? `第 ${i + 1} 次　` : '';
+        return prefix + row.groups.map(describeGroup).join('\n') + `\n**最終結果：${row.total}**`;
+    }).join('\n\n');
+    // Leave space for the optional reason within Discord's description limit.
+    const summary = results.map((row, i) => `第 ${i + 1} 次　${row.total}`).join('\n');
+    const description = details.length > 3800 ? `**明細過長，列出各次結果**\n${summary}` : `**計算過程**\n${details}`;
+    const data = results.length === 1 ? results[0] : roll;
+    return publish(interaction, () => ({
+        title: `🎲 通用擲骰：${expression.toUpperCase()}`, description,
+        entry: { type: 'roll', command: 'r', ...data, text: expression + '\n' + details.replaceAll('**', '') }
+    }));
+}
+
+async function rollAbilityRa(interaction, skillName, target) {
+    const skill = skillName.trim();
+    if (!skill || skill.length > 200) return invalid(interaction, new RollError('技能名稱限 1 到 200 字。'));
+    const modifier = interaction.options.getInteger('bonus') ?? 0;
+    const selectedRule = interaction.options.getString('rule');
+    const useCard = target == null;
+    return publish(interaction, async () => {
+        const rule = selectedRule ?? await channelRule(interaction);
+        const card = useCard ? await forPlayer(interaction).run('show') : null;
+        const value = card ? targetFor(card, skill) : target;
+        const dice = percentile(modifier);
+        const roll = dice.total;
+        const result = check(roll, value, rule);
+        const [label, color, reaction] = grades[result];
+        const actor = card ? `調查員：${card.name}\n` : '';
+        const detail = actor + (modifier ? describeGroup(dice) + '\n' : '');
+        const description = `${detail}擲骰結果：**${roll}** / 目標數值：**${value}**\n${rules[rule]}\n\n**${label}**　${reaction}`;
+        return {
+            title: `📊 ${skill} 檢定 (d100)`, description, color,
+            entry: {
+                type: 'check', command: 'ra', skill, target: value, roll, result, rule, modifier,
+                candidates: dice.candidates, ...(card && { cardId: card.id, cardName: card.name }),
+                text: `${detail}${skill} 檢定　${roll} / ${value}　${label}　${rules[rule]}`
+            }
+        };
+    }, useCard);
+}
+
+async function sanityCheck(interaction, success, failure) {
+    return publish(interaction, async () => {
+        const result = await forPlayer(interaction).run('sc', { success, failure }, interaction.id);
+        const { name, passed, roll, before, after, cost, loss } = result;
+        const text = `${name}　${roll} / ${before}　${passed ? '成功' : '失敗'}\n損失 ${cost}，實扣 ${loss} 點　SAN ${before} → ${after}`;
+        return {
+            title: '🧠 理智檢定', description: text, color: passed ? '#306765' : '#AA4444',
+            entry: { type: 'sanity', command: 'sc', ...result, text }
+        };
+    }, true);
+}
+
+module.exports = { rollDiceRd, rollDiceR, rollAbilityRa, sanityCheck, hiddenOption, reasonOption, checkOptions };
