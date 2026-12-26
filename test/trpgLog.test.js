@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const storeModule = require('../utils/trpgManager/logStore');
+const { createJournal } = require('../utils/trpgManager/logRetry');
 const output = require('../utils/trpgManager/logOutput');
 const roll = require('../utils/trpgManager/roll');
 const investigator = require('../utils/trpgManager/investigator');
@@ -16,7 +17,8 @@ class Collection {
     async createIndex(keys, options) { this.index = { keys, options }; }
     matches(row, query) {
         return Object.entries(query).every(([key, value]) =>
-            value?.$exists === false ? !(key in row) : row[key] === value);
+            value?.$exists != null ? (key in row) === value.$exists :
+                value?.$ne != null ? row[key] !== value.$ne : row[key] === value);
     }
     find(query) {
         const rows = structuredClone(this.rows.filter(row => this.matches(row, query)));
@@ -108,11 +110,12 @@ test('same names in two channels and a different guild stay isolated across rest
     assert.ok(ended.session.endedAt);
     assert.deepEqual((await command(a, 'get', '同名')).records.map(row => row.text), ['A', 'A2']);
     await assert.rejects(command(b, 'get', '新劇本'), /本頻道/);
-    await command(a, 'del', '同名');
+    await assert.rejects(command(a, 'del', '同名'), /confirm/);
+    await command(a, 'del', '同名', false, undefined, { confirm: true });
     assert.equal((await command(a, 'list')).logs.length, 1);
     assert.equal((await command(b, 'export', '同名')).records[0].text, 'B');
     assert.equal((await command(c, 'get', '同名')).records[0].text, 'C');
-    assert.equal(db.trpgLogEntryCollection.rows.length, 3);
+    assert.equal(db.trpgLogEntryCollection.rows.length, 5);
 });
 
 test('a delayed publication cannot cross an end boundary or stall another channel', async () => {
@@ -192,8 +195,8 @@ function bot() {
     const db = database();
     const sent = [], replies = [], errors = [];
     const discord = {
-        PermissionFlagsBits: { ManageMessages: 1, Administrator: 2 },
-        ApplicationCommandOptionType: { Subcommand: 1, String: 3, Integer: 4, Boolean: 5 },
+        PermissionFlagsBits: { ManageMessages: 1, Administrator: 2, ViewChannel: 4, SendMessages: 8 },
+        ApplicationCommandOptionType: { Subcommand: 1, String: 3, Integer: 4, Boolean: 5, Channel: 7, Role: 8 },
         EmbedBuilder: Embed
     };
     function load(file, dependencies) {
@@ -209,9 +212,10 @@ function bot() {
         return module.exports;
     }
     const manager = load('utils/trpgManager/logManager', {
-        '../../config': { ownerID: ['owner'] }, './logStore': storeModule, './logOutput': output
+        '../../config': { ownerID: ['owner'] }, './logStore': storeModule, './logOutput': output,
+        './logRetry': { createJournal }
     });
-    manager.initialize(db);
+    manager.initialize(db, { journal: createJournal(null), autoRetry: false });
     const event = load('events/logCreate', { '../utils/trpgManager/logManager': manager });
     const playerStore = { forPlayer: interaction => roster(db.cocCharacterCollection, interaction) };
     const dice = load('utils/trpgManager/cocManager/dice', {
@@ -222,7 +226,7 @@ function bot() {
             rollExpression: text => roll.rollExpression(text, () => 0.42) }
     });
     const commands = {};
-    for (const name of ['log', 'r', 'rd', 'ra', 'pc', 'sc']) {
+    for (const name of ['log', 'r', 'rd', 'ra', 'pc', 'sc', 'npc', 'narrate']) {
         commands[name] = load('commands/trpg/' + name, {
             '../../utils/trpgManager/logManager': manager, '../../utils/trpgManager/cocManager/dice.js': dice,
             '../../utils/trpgManager/investigator': investigator, '../../utils/trpgManager/investigatorStore': playerStore,
@@ -242,10 +246,11 @@ function bot() {
         ...a, id: String(++id), user, channel, memberPermissions: perms(level),
         options: {
             getSubcommand: () => opts.action, getString: key => opts[key] ?? null,
+            getRole: key => opts[key], getChannel: key => opts[key],
             getInteger: key => opts[key], getBoolean: key => opts[key] ?? null
         },
         async deferReply(payload) {
-            assert.equal(payload.ephemeral, name === 'log' || name === 'pc' || opts.hidden === true);
+            assert.equal(payload.ephemeral, ['log', 'pc', 'npc', 'narrate'].includes(name) || opts.hidden === true);
             this.deferred = true;
         },
         async editReply(payload) { replies.push(payload); },
@@ -257,7 +262,7 @@ function bot() {
 
 test('slash and text commands share permission checks and log only player chat and valid rolls', async () => {
     const { message, slash, sent, replies, db, errors, commands } = bot();
-    assert.equal(commands.log.options.length, 10);
+    assert.equal(commands.log.options.length, 22);
     await message('log new 未授權', 0);
     await slash('log', { action: 'new', 'log-name': '未授權' }, 0);
     assert.equal(sent.length, 0);
@@ -318,7 +323,7 @@ test('a delayed slash acknowledgement preserves order relative to chat', async (
 });
 
 test('database failures never cause a reroll or extra reply, and failed Discord posts are not saved', async () => {
-    const { slash, message, db, replies, errors, manager } = bot();
+    const { slash, message, db, replies, sent, manager } = bot();
     await message('log new A');
     await assert.rejects(slash('rd', { num: '6' }, 1, { reply: async () => { throw Error('offline'); } }), /offline/);
     await message('下一則');
@@ -326,10 +331,12 @@ test('database failures never cause a reroll or extra reply, and failed Discord 
     db.trpgLogEntryCollection.updateOne = async () => { throw Error('database offline'); };
     await slash('rd', { num: '6' });
     assert.equal(replies.length, 1);
-    assert.ok(errors.some(args => args.includes('database offline')));
+    assert.match(sent.at(-1).content, /排隊/);
+    await slash('log', { action: 'status' });
+    assert.match(replies.at(-1).content, /待補寫 1 筆/);
     manager.initialize(null);
     await slash('rd', { num: '6' });
-    assert.equal(replies.length, 2);
+    assert.equal(replies.length, 3);
     await slash('log', { action: 'list' });
     assert.match(replies.at(-1).content, /資料庫尚未連線/);
 });
@@ -499,11 +506,293 @@ test('dice, log and investigator options respect the Discord size limit, unique 
         let optional = false;
         for (const field of options) {
             assert.ok(field.name.length <= 32 && field.description.length <= 100);
-            assert.ok([1, 3, 4, 5].includes(field.type));
+            assert.ok([1, 3, 4, 5, 7, 8].includes(field.type));
             if (!field.required) optional = true;
             else assert.equal(optional, false);
             if (field.options) verify(field.options);
         }
     }
     for (const command of Object.values(commands)) verify(command.options);
+});
+
+test('a failed public notice never activates a log, and on cannot replace an active or paused log', async () => {
+    const { slash, db, replies, message } = bot();
+    const failed = { channel: { async send() { throw Error('forbidden'); } } };
+    await slash('log', { action: 'new', 'log-name': '失敗' }, 1, failed);
+    assert.match(replies.at(-1).content, /無法在本頻道公告/);
+    assert.equal(db.trpgSessionLogCollection.rows.length, 0);
+    await message('log new A');
+    await message('log halt');
+    await message('log new B');
+    await message('log on A');
+    assert.match(replies.at(-1).content, /先用/);
+    await message('log off');
+    await message('log on A');
+    assert.match(replies.at(-1).content, /先用/);
+    await slash('log', { action: 'on' }, 1, failed);
+    await message('暫停中');
+    assert.equal(db.trpgLogEntryCollection.rows.length, 0);
+    assert.equal(db.trpgLogStateCollection.rows[0].currentLogName, 'B');
+    assert.equal(db.trpgSessionLogCollection.rows[1].parts.length, 1);
+});
+
+test('KP and default rules apply only to the selected channel and reload on restart', async () => {
+    const { db, manager, slash, replies } = bot();
+    const role = { id: 'kp', guild: { id: 'g' } };
+    const kp = { member: { roles: { cache: new Map([['kp', role]]) } } };
+    const cfg = { action: 'config', 'kp-role': role, rule: 'threshold' };
+    await slash('log', cfg);
+    assert.match(replies.at(-1).content, /管理員/);
+    await slash('log', { ...cfg, 'kp-role': { ...role, id: 'g' } }, 2);
+    assert.match(replies.at(-1).content, /特定 KP/);
+    await slash('log', cfg, 2);
+    manager.initialize(db, { journal: createJournal(null), autoRetry: false });
+    assert.equal(await manager.channelRule(a), 'threshold');
+    assert.equal(await manager.channelRule(b), 'original');
+    await slash('log', { action: 'new', 'log-name': '夜' }, 0, { ...kp, channelId: 'b' });
+    assert.match(replies.at(-1).content, /管理訊息/);
+    await slash('log', { action: 'new', 'log-name': '夜' }, 0, kp);
+    await slash('ra', { skill: '偵查', target: 60 });
+    await slash('ra', { skill: '偵查', target: 60, rule: 'original' });
+    assert.deepEqual(db.trpgLogEntryCollection.rows.map(r => r.rule), ['threshold', 'original']);
+    await slash('log', { action: 'config', reset: true }, 0, kp);
+    assert.match(replies.at(-1).content, /管理員/);
+    await slash('log', { action: 'config', reset: true }, 2);
+    await slash('log', { action: 'halt' }, 0, kp);
+    assert.match(replies.at(-1).content, /管理訊息/);
+    assert.equal(db.trpgLogStateCollection.rows[0].isLogging, true);
+    assert.equal(await manager.channelRule(a), 'original');
+});
+
+test('narration, bookmarks, OOC, private notes, and HTML escaping keep distinct audiences', async () => {
+    const { slash, message, sent, replies, db } = bot();
+    const name = '午夜</title>';
+    const other = { user: { id: 'other', username: '另一位主持人' } };
+    await slash('log', { action: 'new', 'log-name': name, chapter: '候車室' });
+    await message('「門開了嗎？」');
+    await message('*點燈*');
+    await message('((休息))');
+    await message('（（回來了））');
+    await message('/log note 手誤');
+    await slash('log', { action: 'note', text: '密碼 128' });
+    await slash('log', { action: 'note', text: '密碼 256' }, 2, other);
+    await slash('npc', { name: '站長', text: '拒絕' }, 0);
+    await slash('narrate', { text: '遠處傳來鈴聲。' });
+    await slash('npc', { name: '站長', text: '快上車！' });
+    await slash('log', { action: 'mark', text: '鈴聲 <script>alert(0)</script> @everyone' });
+    assert.equal(sent.length, 4);
+    assert.ok(sent.every(p => p.allowedMentions.parse.length === 0));
+    assert.deepEqual(db.trpgLogEntryCollection.rows.map(r => r.type),
+        ['dialogue', 'action', 'ooc', 'ooc', 'note', 'note', 'narrate', 'npc', 'mark']);
+    await slash('log', { action: 'notes' });
+    assert.match(replies.at(-1).content, /128/);
+    assert.doesNotMatch(replies.at(-1).content, /256/);
+    await slash('log', { action: 'notes' }, 2, other);
+    assert.match(replies.at(-1).content, /256/);
+    assert.doesNotMatch(replies.at(-1).content, /128/);
+    await slash('log', { action: 'search', keyword: '密碼' });
+    assert.match(replies.at(-1).content, /沒有符合/);
+    await slash('log', { action: 'search', keyword: '休息', 'include-ooc': true });
+    assert.match(replies.at(-1).content, /休息/);
+    await slash('log', { action: 'parts' });
+    assert.match(replies.at(-1).content, /候車室[\s\S]*🔖 鈴聲/);
+    assert.doesNotMatch(replies.at(-1).content, /點燈/);
+    await slash('log', { action: 'export', 'log-name': name, format: 'html' });
+    assert.equal(sent.length, 4);
+    const html = replies.at(-1).files[0].attachment.toString();
+    assert.doesNotMatch(html, /<script>|午夜<\/title>|密碼|休息|回來了|手誤|拒絕/);
+    assert.match(html, /&lt;script&gt;/);
+    assert.match(html, /【站長】快上車/);
+    assert.match(html, /【旁白】遠處傳來/);
+    assert.match(html, /href="#(entry-\d+)">◆[\s\S]*<article id="\1"/);
+    await slash('log', { action: 'export', 'log-name': name, format: 'txt', 'include-ooc': true });
+    const text = replies.at(-1).files[0].attachment.toString();
+    assert.match(text, /休息[\s\S]*回來了/);
+    assert.doesNotMatch(text, /密碼/);
+});
+
+test('play time excludes breaks, and chapter statistics use actual public SAN loss per player', async () => {
+    let ms = 0;
+    const { command, append } = storeModule.createLogStore(database(), { now: () => new Date(ms) });
+    await command(a, 'new', '列車');
+    await append(a, { ...chat('1'), authorId: 'a', type: 'sanity', command: 'sc', name: 'K', cost: 7, loss: 2 });
+    await append(a, { ...chat('2'), authorId: 'a', type: 'check', command: 'ra', result: 'critical', cardName: 'K' });
+    await append(a, { ...chat('3'), authorId: 'b', type: 'ooc' });
+    ms += 5000;
+    await command(a, 'off');
+    ms += 25000;
+    await command(a, 'on', null, false, null, { chapter: '隧道' });
+    await append(a, { ...chat('4'), authorId: 'b' });
+    ms += 7000;
+    const stats = await command(a, 'stat');
+    assert.equal(stats.duration, 12000);
+    assert.equal(stats.loss, 2);
+    assert.equal(stats.players.length, 2);
+    assert.equal(stats.players[0].counts.critical, 1);
+    assert.deepEqual(stats.players[0].cards, ['K']);
+    assert.equal(stats.players[1].messages, 1);
+    const subset = await command(a, 'stat', null, false, null, { part: 2 });
+    assert.equal(subset.duration, 7000);
+    assert.equal(subset.loss, 0);
+    assert.equal(subset.players.length, 1);
+    await assert.rejects(command(a, 'export', '列車', false, null, { part: 3 }), /找不到/);
+    const data = await command(a, 'export', '列車', false, null, { part: 2 });
+    assert.deepEqual(data.records.map(row => row.text), ['4']);
+    assert.doesNotMatch(output.transcript(data), /第 1 場/);
+    await command(a, 'halt');
+    ms += 13000;
+    assert.equal((await command(a, 'stat', '列車')).duration, 12000);
+});
+
+test('recycle bin preserves entries, rename keeps identity, merge is read-only and channel scoped', async () => {
+    const { command, append } = storeModule.createLogStore(database());
+    for (const [scope, name] of [[a, '東'], [a, '南'], [b, '西']]) {
+        await command(scope, 'new', name);
+        await append(scope, chat('原文' + name));
+        await command(scope, 'halt');
+    }
+    const run = (action, opts) => command(a, action, '東', false, null, opts);
+    await run('del', { confirm: true });
+    assert.equal((await command(a, 'trash')).logs.length, 1);
+    await assert.rejects(command(b, 'restore', '東'), /本頻道/);
+    for (const action of ['get', 'on', 'export', 'stat']) await assert.rejects(run(action), /本頻道/);
+    await assert.rejects(command(a, 'new', '東'), /同名/);
+    await run('restore');
+    assert.equal((await command(a, 'trash')).logs.length, 0);
+    await assert.rejects(run('rename', { newName: '南' }), /同名/);
+    await assert.rejects(run('merge', { other: '西' }), /兩份/);
+    await run('rename', { newName: '北' });
+    const data = await command(a, 'merge', '北', false, null, { other: '南' });
+    assert.match(output.transcript(data), /北[\s\S]*原文東[\s\S]*原文南/);
+    assert.equal((await command(a, 'list')).logs.length, 2);
+    assert.equal((await command(a, 'get', '北')).records.length, 1);
+});
+
+test('only explicit share uses a configured destination, rechecking access without falling back', async () => {
+    const { slash, message, sent, replies } = bot();
+    const delivered = [];
+    let allowed = true;
+    const output = { type: 0, guildId: 'g', id: 'target', permissionsFor: () => ({ has: () => allowed }),
+        async send(payload) { delivered.push(payload); } };
+    const actor = { guild: { channels: { fetch: async id => id === 'target' ? output : null } } };
+    await slash('log', { action: 'config', output: { ...output, guildId: 'other' } }, 2, actor);
+    assert.match(replies.at(-1).content, /同一伺服器/);
+    await slash('log', { action: 'config', output }, 2, actor);
+    await message('log new 大廳');
+    await message('開門');
+    const opts = { action: 'export', 'log-name': '大廳', format: 'txt' };
+    await slash('log', opts, 1, actor);
+    assert.match(replies.at(-1).files[0].attachment.toString(), /開門/);
+    assert.equal(delivered.length, 0);
+    await slash('log', { ...opts, share: true }, 1, actor);
+    assert.equal(delivered.length, 1);
+    allowed = false;
+    await slash('log', { ...opts, share: true }, 1, actor);
+    assert.match(replies.at(-1).content, /查看和發言/);
+    assert.equal(sent.length, 1);
+    assert.equal(delivered.length, 1);
+    await slash('log', { action: 'end' }, 1, actor);
+    assert.match(sent.at(-1).files[0].name, /\.html$/);
+    assert.equal(delivered.length, 1);
+});
+
+test('a lost write acknowledgement survives restart and replays once in order, even after pause', async t => {
+    const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'trpg-'));
+    t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+    const db = database();
+    const start = () => storeModule.createLogStore(db, { journal: createJournal(dir) });
+    const store = start();
+    await store.command(a, 'new', '寫入');
+    const entries = db.trpgLogEntryCollection;
+    const write = entries.updateOne.bind(entries);
+    entries.updateOne = async (...args) => { await write(...args); throw Error('lost ack'); };
+    assert.equal((await store.append(a, chat('第一筆'))).first, true);
+    const result = await store.append(a, chat('第二筆'));
+    assert.equal(result.first, false);
+    assert.equal(result.pending, 2);
+    assert.equal(fs.readdirSync(dir).length, 1);
+    assert.equal((await store.command(a, 'status')).pending, 2);
+    await assert.rejects(store.command(a, 'end'), /補寫/);
+    await store.command(a, 'off');
+    await store.append(a, chat('不寫入'));
+    entries.updateOne = write;
+    const reboot = start();
+    assert.equal((await reboot.command(b, 'status')).pending, 0);
+    assert.equal((await reboot.command(a, 'status')).pending, 2);
+    await reboot.retryAll();
+    assert.equal((await reboot.command(a, 'retry')).count, 0);
+    assert.equal(fs.readdirSync(dir).length, 0);
+    const data = await reboot.command(a, 'end');
+    assert.deepEqual(data.records.map(r => r.text), ['第一筆', '第二筆']);
+    assert.ok(data.records.every(r => r.at instanceof Date && r.part === 1));
+});
+
+test('outages keep known recordings queued and refuse to replay them into a different log', async () => {
+    const db = database();
+    const { append, command } = storeModule.createLogStore(db);
+    await command(a, 'new', '離線');
+    const states = db.trpgLogStateCollection;
+    const find = states.findOne.bind(states);
+    states.findOne = async () => { throw Error('offline'); };
+    const expected = states.rows[0].sessionId;
+    await append(a, chat('未寫入'));
+    const status = await command(a, 'status');
+    assert.equal(status.pending, 1);
+    assert.equal(status.offline, true);
+    states.findOne = find;
+    states.rows[0].sessionId = 99;
+    await assert.rejects(command(a, 'retry'), /場次不符/);
+    assert.equal(db.trpgLogEntryCollection.rows.length, 0);
+    states.rows[0].sessionId = expected;
+    assert.equal((await command(a, 'retry')).count, 1);
+    assert.equal(db.trpgLogEntryCollection.rows[0].sessionId, expected);
+});
+
+test('malformed pending files stay untouched, and unrelated channels continue recording', async t => {
+    const path = require('node:path');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'trpg-'));
+    t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+    const file = path.join(dir, 'g%3Aa.json');
+    fs.writeFileSync(file, '{');
+    const store = storeModule.createLogStore(database(), { journal: createJournal(dir) });
+    assert.equal((await store.command(a, 'status')).blocked, true);
+    await assert.rejects(store.command(a, 'new', '保護'), /補寫/);
+    await assert.rejects(store.command(a, 'retry'), /損壞/);
+    await store.command(b, 'new', '其他');
+    await store.append(b, chat('正常'));
+    assert.equal((await store.command(b, 'end')).records.length, 1);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{');
+});
+
+test('when a pause commits but its reply is lost, subsequent chat stays private', async () => {
+    const db = database();
+    const { append, command } = storeModule.createLogStore(db);
+    await command(a, 'new', '中斷');
+    const states = db.trpgLogStateCollection;
+    const change = states.updateOne.bind(states);
+    states.updateOne = async (...args) => { await change(...args); throw Error('lost ack'); };
+    await assert.rejects(command(a, 'off'), /lost ack/);
+    await append(a, chat('休息時聊天'));
+    states.updateOne = change;
+    await command(a, 'on');
+    await append(a, chat('回來了'));
+    assert.equal((await command(a, 'stat')).incomplete, true);
+    const result = await command(a, 'end');
+    assert.deepEqual(result.records.map(row => row.text), ['回來了']);
+    assert.match(output.transcript(result), /時間不明/);
+});
+
+test('V1.2 entries survive a continuation as unnumbered history without invented timings', async () => {
+    const db = database();
+    db.trpgSessionLogCollection.rows.push({ ...a, _id: 42, logName: '先前的團', createdAt: new Date() });
+    db.trpgLogStateCollection.rows.push({ ...a, _id: 'g:a', sessionId: 42, currentLogName: '先前的團', isLogging: true });
+    const { command, append } = storeModule.createLogStore(db);
+    await append(a, chat('舊場次'));
+    await command(a, 'off');
+    await command(a, 'on');
+    await append(a, chat('新場次'));
+    const data = await command(a, 'end');
+    assert.match(output.transcript(data), /未分場紀錄[\s\S]+舊場次[\s\S]+第 1 場[\s\S]+新場次/);
+    const part = await command(a, 'get', '先前的團', false, null, { part: 1 });
+    assert.deepEqual(part.records.map(row => row.text), ['新場次']);
 });
