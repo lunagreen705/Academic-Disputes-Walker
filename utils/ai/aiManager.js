@@ -1,71 +1,61 @@
-// aiManager.js
-const { GoogleGenAI } = require("@google/genai");
-const { getPersona } = require("./personaManager");
-const aiConfig = require("../../data/ai/persona.json"); 
+'use strict';
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+const { GoogleGenAI } = require('@google/genai');
+const { getPersona } = require('./personaManager');
+const aiConfig = require('../../data/ai/persona.json');
 
-// --- 日常對話使用函式 ---
+let ai;
+function provider() {
+    if (!ai) ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    return ai;
+}
 
+const model = process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash';
 const sessions = new Map();
+const lifetime = 60 * 60 * 1000;
+const keyFor = (guildId, channelId) => {
+    if (!channelId) throw new Error('缺少頻道編號');
+    return `${guildId || 'dm'}:${channelId}`;
+};
 
-function getOrCreateSession(id) {
-  let session = sessions.get(id);
-  if (!session) {
-    session = ai.chats.create({ model: "gemini-2.5-flash" });
-    sessions.set(id, session);
-  }
-  return session;
+function clearMemory(guildId, channelId) {
+    sessions.delete(keyFor(guildId, channelId));
 }
 
 setInterval(() => {
-  const now = Date.now();
-  for (const [id, session] of sessions.entries()) {
-    if (now - (session.lastUsed || 0) > 3600000) {
-      sessions.delete(id);
+    for (const [id, session] of sessions) {
+        if (Date.now() - session.lastUsed >= lifetime) sessions.delete(id);
     }
-  }
-}, 10 * 60 * 1000);
+}, 600000).unref();
 
-async function getAIResponse(rawPrompt, sessionId) {
-  // 取得該 session 的人格 key（名字）
-const personaName = getPersona(sessionId) || "bigteacher";
-
-  // 從 aiConfig 拿該人格的系統指示
-  const systemInstruction = aiConfig[personaName]?.systemInstruction || "你是一位理性且冷靜的助手，請用繁體中文回答。";
-
-  // 產生完整 prompt，加入系統指示與原始輸入
-  const prompt = `${systemInstruction}\n\n${rawPrompt}`;
-
-  const chat = getOrCreateSession(sessionId);
-  chat.lastUsed = Date.now();
-
-  try {
+async function ask(chat, prompt, persona) {
+    const instruction = persona?.systemInstruction || '你是一位理性且冷靜的助手，請用繁體中文回答。';
     const result = await chat.sendMessage({
-      message: prompt,
-      maxOutputTokens: aiConfig[personaName]?.maxOutputTokens || 200
+        message: instruction + '\n\n' + prompt,
+        config: { maxOutputTokens: persona?.maxOutputTokens || 512 }
     });
-
-    console.log("[AI Manager] API 回傳結果:", result);
-
-    if (result && typeof result === "object") {
-      if (result.response && result.response.text) {
-        return result.response.text;
-      } else if (result.text) {
-        return result.text;
-      } else if (result.choices && result.choices[0]?.message?.content) {
-        return result.choices[0].message.content;
-      }
-    }
-
-    return "🤖 沒收到內容，AI 發呆了。";
-
-  } catch (error) {
-    console.error("[AI Manager] AI 呼叫錯誤：", error);
-    return "目前無法回應，稍後再試。";
-  }
+    const text = (result?.text || result?.response?.text || result?.choices?.[0]?.message?.content)?.trim();
+    if (!text) throw new Error('AI 沒有回傳內容');
+    return text;
 }
+
+async function getAIResponse(prompt, guildId, channelId) {
+    const id = keyFor(guildId, channelId);
+    const persona = getPersona(guildId);
+    let session = sessions.get(id);
+    if (!session || session.persona !== persona || Date.now() - session.lastUsed >= lifetime) {
+        session = { persona, chat: provider().chats.create({ model }) };
+        sessions.set(id, session);
+    }
+    session.lastUsed = Date.now();
+    return ask(session.chat, prompt, aiConfig[persona]);
+}
+
+function generateEvent(prompt, guildId) {
+    const persona = aiConfig[getPersona(guildId)];
+    return ask(provider().chats.create({ model }), prompt, { ...persona, maxOutputTokens: 2048 });
+}
+
 // --- 塔羅使用函式 ---
 /**
  * 獲取塔羅牌解讀的回應（使用 @google/genai）。
@@ -83,7 +73,7 @@ async function getTarotAIResponse(rawPrompt) {
   console.log("[AI Manager] Sending Tarot request to Gemini...");
 
   try {
-    const result = await ai.models.generateContent({
+    const result = await provider().models.generateContent({
       model: "models/gemini-3-flash-preview",
       contents: [
         {
@@ -108,9 +98,9 @@ async function getTarotAIResponse(rawPrompt) {
     return "目前無法解讀牌意，宇宙的能量似乎有些混亂。";
   }
 }
-  
-  
-module.exports = { 
-  getAIResponse,
-  getTarotAIResponse 
+
+
+module.exports = {
+  getAIResponse, clearMemory, generateEvent,
+  getTarotAIResponse
 };

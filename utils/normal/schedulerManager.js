@@ -17,15 +17,12 @@ const AUTOTASKS_FILE_LOCAL = path.join(__dirname, '../../data/normal/task/autota
 const GH_AUTOTASKS_PATH = 'data/normal/task/autotasks.json';
 
 const PERSONALTASKS_FILE_LOCAL = path.join(__dirname, '../../data/normal/task/personaltasks.json');
-const GH_PERSONALTASKS_PATH = 'data/normal/task/personaltasks.json';
+const state = require('../runtimeState');
+const { createReminders } = require('./reminders');
 
-// === 資料容器 (區分兩種類型) ===
 let autoTasksConfig = [];
-let personalTasksConfig = [];
-let activeCronTasks = []; // 儲存所有啟用的 cron 任務實例
-
-let autoTasksSha = null;
-let personalTasksSha = null;
+let reminders;
+let activeCronTasks = [];
 
 // === 輔助函式：從 GitHub 獲取檔案 ===
 async function fetchFromGitHub(filePath) {
@@ -33,6 +30,7 @@ async function fetchFromGitHub(filePath) {
     const apiUrl = `https://api.github.com/repos/${GH_USERNAME}/${GH_REPO}/contents/${filePath}`;
     try {
         const res = await fetch(apiUrl, {
+            signal: AbortSignal.timeout(10000),
             headers: {
                 'Authorization': `Bearer ${GH_TOKEN}`, 'User-Agent': 'Discord-Bot', 'Accept': 'application/vnd.github.v3+json',
             },
@@ -48,28 +46,6 @@ async function fetchFromGitHub(filePath) {
     } catch (err) {
         console.error(`${colors.red}[SCHEDULER MANAGER]${colors.reset} ❌ 從 GitHub 獲取 ${filePath} 失敗：${err.message}`);
         return { content: null, sha: null };
-    }
-}
-
-// === 輔助函式：推送內容到 GitHub ===
-async function pushToGitHubInternal(filePath, content, message, sha) {
-    if (!GH_TOKEN || !GH_USERNAME || !GH_REPO) return { success: false, newSha: null };
-    const apiUrl = `https://api.github.com/repos/${GH_USERNAME}/${GH_REPO}/contents/${filePath}`;
-    try {
-        const res = await fetch(apiUrl, {
-            method: 'PUT',
-            headers: {
-                'Authorization': `Bearer ${GH_TOKEN}`, 'User-Agent': 'Discord-Bot', 'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ message, content: Buffer.from(content).toString('base64'), sha }),
-        });
-        if (!res.ok) throw new Error(`GitHub API 寫入錯誤 (${res.status}): ${await res.text()}`);
-        const responseData = await res.json();
-        console.log(`${colors.cyan}[SCHEDULER MANAGER]${colors.reset} 🚀 ${filePath} 已成功同步至 GitHub。`);
-        return { success: true, newSha: responseData.content.sha };
-    } catch (err) {
-        console.error(`${colors.red}[SCHEDULER MANAGER]${colors.reset} ❌ 推送 ${filePath} 至 GitHub 失敗：${err.message}`);
-        return { success: false, newSha: null };
     }
 }
 
@@ -179,180 +155,95 @@ async function postWeatherAndAirQuality(client, channelId) {
     console.error(`${colors.red}[SCHEDULER]${colors.reset} 發送 天氣＋空品 任務失敗：`, err);
   }
 }
-// === 核心排程邏輯 ===
-async function loadAndScheduleTasks(client, taskActionFunctions) {
-    // 停止所有現有任務以重新載入
-    activeCronTasks.forEach(task => task.stop());
-    activeCronTasks = [];
 
-    // 合併自動任務和個人任務
-    const allTasks = [...autoTasksConfig, ...personalTasksConfig];
-    if (allTasks.length === 0) {
-        console.log(`[SCHEDULER MANAGER] ℹ️ 未找到任何啟用的排程任務。`);
-    }
-
-    // 遍歷所有任務並排程
-    for (const task of allTasks) { // 使用 for...of 循環以便使用 await
-        if (!task.enabled) {
-            console.log(`${colors.yellow}[SCHEDULER]${colors.reset} 任務 '${task.name || task.id}' 已禁用，跳過。`);
-            continue; // 跳過已禁用的任務
-        }
-
-        const actualTaskFunction = taskActionFunctions[task.action];
-        if (typeof actualTaskFunction === 'function') {
-            const cronTask = cron.schedule(task.cronExpression, async () => { // 將回調函式改為 async
-                console.log(`${colors.yellow}[SCHEDULER]${colors.reset} 正在執行任務: ${task.name || task.id}`);
-                try {
-                    await actualTaskFunction(task, client); // 執行實際任務
-
-             
-                    // 僅針對個人任務進行狀態更新和刪除
-                    const personalTaskIndex = personalTasksConfig.findIndex(t => t.id === task.id && t.userId === task.userId);
-                    if (personalTaskIndex !== -1) {
-                        const currentTask = personalTasksConfig[personalTaskIndex];
-
-                        // 1. 更新執行次數
-                        if (typeof currentTask.executedCount === 'number') {
-                            currentTask.executedCount++;
-                        } else {
-                            currentTask.executedCount = 1; // 首次執行，初始化為 1
-                        }
-
-                        // 2. 檢查是否需要刪除 (達到執行次數或超過結束日期)
-                        let shouldDelete = false;
-                        if (currentTask.occurrence_count && currentTask.executedCount >= currentTask.occurrence_count) {
-                            console.log(`${colors.green}[SCHEDULER]${colors.reset} 任務 '${currentTask.name || currentTask.id}' 已達到最大執行次數 (${currentTask.occurrence_count})，將被刪除。`);
-                            shouldDelete = true;
-                        } else if (currentTask.end_date) {
-                            const endDate = new Date(currentTask.end_date);
-                            const now = new Date();
-                            if (now > endDate) {
-                                console.log(`${colors.green}[SCHEDULER]${colors.reset} 任務 '${currentTask.name || currentTask.id}' 已超過結束日期 (${currentTask.end_date})，將被刪除。`);
-                                shouldDelete = true;
-                            }
-                        }
-
-                        // 3. 儲存更新後的任務狀態或執行刪除
-                        if (shouldDelete) {
-                            await deleteTask(client, taskActionFunctions, currentTask.id, currentTask.userId);
-                        } else {
-                            // 如果沒有刪除，則保存當前任務狀態 (例如 executedCount 已更新)
-                            await _saveAndReloadPersonalTasks(client, taskActionFunctions, `task_executed: ${currentTask.id}`);
-                        }
-                    }
-
-                } catch (err) {
-                    console.error(`${colors.red}[SCHEDULER]${colors.reset} 任務 '${task.name || task.id}' 執行失敗：`, err);
-                }
-            }, { timezone: task.timezone || 'Asia/Taipei' });
-            activeCronTasks.push(cronTask);
-        } else {
-            console.error(`${colors.red}[SCHEDULER]${colors.reset} ❌ 任務 '${task.name}' 的 action '${task.action}' 未找到對應函式。`);
-        }
-    } // for 循環結束
-
-    console.log(`${colors.green}[SCHEDULER]${colors.reset} 已成功載入並排程 ${activeCronTasks.length} 個任務。`);
+function loadPersonal() {
+    const existing = state.read('reminders.json', null);
+    if (existing !== null) return existing;
+    return fs.existsSync(PERSONALTASKS_FILE_LOCAL)
+        ? JSON.parse(fs.readFileSync(PERSONALTASKS_FILE_LOCAL, 'utf8')) : [];
 }
 
-// === 模組初始化入口點 ===
-async function initializeScheduler(client, taskActionFunctions) {
-    console.log(`${colors.cyan}[SCHEDULER]${colors.reset} 正在初始化排程器...`);
+async function initializeScheduler(client, actions) {
+    activeCronTasks.forEach(job => job.stop());
+    activeCronTasks = [];
+    try {
+        const initial = loadPersonal();
+        const save = tasks => state.write('reminders.json', tasks);
+        reminders = createReminders(initial, save, task => actions.sendDirectMessage(task, client));
+        // Persist the migration date once so a missed annual cron cannot slip another year.
+        if (initial.some(t => t.nextAt == null)) save(reminders.list());
+        const tick = () => reminders.tick().catch(err => console.error('[TASK] 無法更新提醒狀態', err.code || err.name));
+        activeCronTasks.push(cron.schedule('*/15 * * * * *', tick));
+        void tick();
+    } catch (error) {
+        reminders = null;
+        console.error('[TASK] 無法載入個人提醒，保留原始檔案', error.code || error.name);
+    }
 
-    // 載入自動化任務 (autotasks.json)
-    const autoData = await fetchFromGitHub(GH_AUTOTASKS_PATH);
-    if (autoData.content) {
-        autoTasksConfig = JSON.parse(autoData.content);
-        autoTasksSha = autoData.sha;
-    } else if (fs.existsSync(AUTOTASKS_FILE_LOCAL)) {
-        autoTasksConfig = JSON.parse(fs.readFileSync(AUTOTASKS_FILE_LOCAL, 'utf8'));
-    }
-
-    // 載入個人任務 (personaltasks.json)
-    const personalData = await fetchFromGitHub(GH_PERSONALTASKS_PATH);
-    if (personalData.content) {
-        personalTasksConfig = JSON.parse(personalData.content);
-        personalTasksSha = personalData.sha;
-    } else if (fs.existsSync(PERSONALTASKS_FILE_LOCAL)) {
-        personalTasksConfig = JSON.parse(fs.readFileSync(PERSONALTASKS_FILE_LOCAL, 'utf8'));
-    }
-
-    await loadAndScheduleTasks(client, taskActionFunctions);
+    // Only shared, non-personal schedules are read from GitHub.
+    const remote = await fetchFromGitHub(GH_AUTOTASKS_PATH);
+    try {
+        autoTasksConfig = remote.content ? JSON.parse(remote.content) : null;
+    } catch { autoTasksConfig = null; }
+    if (!Array.isArray(autoTasksConfig)) {
+        autoTasksConfig = fs.existsSync(AUTOTASKS_FILE_LOCAL) ? JSON.parse(fs.readFileSync(AUTOTASKS_FILE_LOCAL, 'utf8')) : [];
+    }
+    if (process.env.WEATHER_API) {
+        const { destinations, createMonitor } = require('./rainAlerts');
+        const ids = destinations(autoTasksConfig, process.env.RAIN_ALERT_CHANNEL_ID);
+        if (ids.length) {
+            const poll = createMonitor(ids, require('./weatherManager').getHeavyRain, async (id, payload) => {
+                const channel = await client.channels.fetch(id);
+                if (!channel?.guild || !channel.isTextBased()) throw new Error('無效的推播頻道');
+                await channel.send(payload);
+            });
+            const run = () => poll().catch(err => console.error('[RAIN] 無法更新警特報', err.code || err.name));
+            activeCronTasks.push(cron.schedule('*/5 * * * *', run));
+            void run();
+        }
+    }
+    for (const task of autoTasksConfig) {
+        if (!task.enabled || !['affectionLeaderboardPush', 'weatherAirQualityPush'].includes(task.action)) continue;
+        try {
+            activeCronTasks.push(cron.schedule(task.cronExpression, async () => {
+                try { await actions[task.action](task, client); }
+                catch (error) { console.error('[SCHEDULER] 自動任務執行失敗', error.message); }
+            }, { timezone: task.timezone || 'Asia/Taipei' }));
+        } catch (error) {
+            console.error('[SCHEDULER] 自動排程格式錯誤', error.message);
+        }
+    }
 }
 
-// === CRUD (建立、讀取、更新、刪除) 功能 ===
-
-// 內部輔助函式，用於儲存並重新載入個人任務
-async function _saveAndReloadPersonalTasks(client, taskActionFunctions, source) {
-    try {
-        const content = JSON.stringify(personalTasksConfig, null, 2);
-        fs.writeFileSync(PERSONALTASKS_FILE_LOCAL, content, 'utf8');
-        const { success, newSha } = await pushToGitHubInternal(GH_PERSONALTASKS_PATH, content, `Personal tasks updated by ${source}`, personalTasksSha);
-        if (success) personalTasksSha = newSha;
-        await loadAndScheduleTasks(client, taskActionFunctions); // 每次保存後重新載入排程
-        return true;
-    } catch (error) {
-        console.error(`${colors.red}[SCHEDULER]${colors.reset} ❌ 儲存並重載個人任務時發生錯誤:`, error);
-        return false;
-    }
+function getTasksByUserId(userId) {
+    return (reminders?.list() || []).filter(task => task.userId === userId);
 }
 
 function getAllTasks(userId) {
-    return [
-        ...autoTasksConfig,
-        ...personalTasksConfig.filter(task => task.userId === userId)
-    ];
+    return [...autoTasksConfig, ...getTasksByUserId(userId)];
 }
 
 function getTask(taskId) {
-    return [...autoTasksConfig, ...personalTasksConfig].find(task => task.id === taskId);
+    return [...autoTasksConfig, ...(reminders?.list() || [])].find(task => task.id === taskId);
 }
 
-async function addOrUpdateTask(client, taskActionFunctions, newTaskConfig) {
-    if (!taskActionFunctions[newTaskConfig.action]) {
-        console.error(`${colors.red}[SCHEDULER]${colors.reset} ❌ 嘗試添加或更新任務失敗：未找到 action '${newTaskConfig.action}' 的對應函式。`);
-        return false;
-    }
-    
-    const existingTaskIndex = personalTasksConfig.findIndex(
-        task => task.id === newTaskConfig.id && task.userId === newTaskConfig.userId
-    );
-
-    if (existingTaskIndex > -1) {
-        // 編輯與切換都傳入完整任務。合併舊欄位會讓循環提醒保留單次上限。
-        personalTasksConfig[existingTaskIndex] = { ...newTaskConfig };
-    } else {
-        // 新增任務時，如果設定了 occurrence_count，則初始化 executedCount
-        if (typeof newTaskConfig.occurrence_count === 'number' && newTaskConfig.occurrence_count > 0) {
-            newTaskConfig.executedCount = 0; 
-        }
-        personalTasksConfig.push(newTaskConfig);
-    }
-    
-    return await _saveAndReloadPersonalTasks(client, taskActionFunctions, `add/update: ${newTaskConfig.id}`);
+function change(operation) {
+    try { return reminders ? operation() : false; }
+    catch (error) {
+        console.error('[TASK] 無法儲存提醒', error.code || error.name);
+        return false;
+    }
 }
 
-async function deleteTask(client, taskActionFunctions, taskId, userId) {
-    const initialLength = personalTasksConfig.length;
-    personalTasksConfig = personalTasksConfig.filter(task => !(task.id === taskId && task.userId === userId));
+function addOrUpdateTask(client, actions, task) {
+    return change(() => reminders.upsert(task));
+}
 
-    if (personalTasksConfig.length < initialLength) {
-        console.log(`${colors.green}[SCHEDULER]${colors.reset} 任務 '${taskId}' 已從個人任務列表中移除。`);
-        return await _saveAndReloadPersonalTasks(client, taskActionFunctions, `delete: ${taskId}`);
-    }
-    console.warn(`${colors.yellow}[SCHEDULER]${colors.reset} 警告：嘗試刪除任務 '${taskId}' 但未找到或不屬於該用戶。`);
-    return false;
+function deleteTask(client, actions, id, userId) {
+    return change(() => reminders.remove(id, userId));
 }
-function getTasksByUserId(userId) {
-    return personalTasksConfig.filter(task => task.userId === userId);
-}
-// === 匯出模組 ===
+
 module.exports = {
-    initializeScheduler,
-    getAllTasks,
-    getTask,
-    addOrUpdateTask,
-    deleteTask,
-    getTasksByUserId,
-    postAffectionLeaderboard,
-    postWeatherAndAirQuality,
+    initializeScheduler, getAllTasks, getTask, getTasksByUserId, addOrUpdateTask, deleteTask,
+    postAffectionLeaderboard, postWeatherAndAirQuality
 };

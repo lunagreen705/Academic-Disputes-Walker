@@ -225,8 +225,8 @@ function addAffection(userId, amount = 1, today = getTodayDateStr()) {
 }
 
 function getAffection(userId) {
-    ensureUserData(userId);
-    return userAffectionData[userId].affection ?? 0;
+    // Reading a balance must not reset a daily claim, even across midnight.
+    return userAffectionData[userId]?.affection ?? 0;
 }
 
 function getAffectionLevel(affection) {
