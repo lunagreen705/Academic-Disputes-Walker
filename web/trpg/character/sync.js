@@ -300,13 +300,20 @@
     refresh();
     setInterval(()=>check(false),15000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)check(false);});
-    if(!demo){
+    function handleLocation(initial){
         const fragment=location.hash.slice(1);
         const match=/^(pair|oauth)=([A-Za-z0-9_-]{43})$/.exec(fragment);
         if(fragment)history.replaceState(null,'',location.pathname);
         if(match){
+            // A link pasted into an already open editor may only trigger hashchange.
+            if(!initial&&(busy||session||dirty||draft?.changed||dialog.open&&callback)){
+                const text='此分頁正在使用，請在新分頁開啟 Discord 的私人連結。目前的編輯已保留。';
+                if(dialog.open)$('fail').textContent=text;else message(text);
+                return;
+            }
             invite={kind:match[1],ticket:match[2]};intro();
-        }else if(['failed','mismatch'].includes(fragment)){
+        }else if(!initial)return;
+        else if(['failed','mismatch'].includes(fragment)){
             modal('登入未完成',note(fragment==='mismatch'?'登入的 Discord 帳號與指令發起者不符，請在原帳號重開 /pc editor。':'授權取消、已過期或服務設定有誤。請重新使用 /pc editor。'));
         }else{
             run(async()=>{
@@ -315,5 +322,9 @@
                 if(fragment==='connected')await library();
             });
         }
+    }
+    if(!demo){
+        window.addEventListener('hashchange',()=>handleLocation(false));
+        handleLocation(true);
     }
 })();
