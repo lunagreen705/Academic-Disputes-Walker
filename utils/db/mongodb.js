@@ -24,6 +24,7 @@ let cocCharacterCollection;
 let trpgSessionLogCollection;
 let trpgLogStateCollection;
 let trpgLogEntryCollection;
+let trpgLogShareCollection;
 // ------------------------------------
 
 // --- Google OAuth2 Token 相關變數 ---
@@ -61,6 +62,7 @@ async function connectToDatabase() {
         trpgSessionLogCollection = trpgDb.collection("TRPGSessions");
         trpgLogStateCollection = trpgDb.collection("TRPGLogStates");
         trpgLogEntryCollection = trpgDb.collection("TRPGLogEntries");
+        trpgLogShareCollection = trpgDb.collection("TRPGLogShares");
 
         // --- 初始化 Google OAuth2 Token 相關資料庫和集合 ---
         googleDb = client.db("google");
@@ -106,6 +108,7 @@ function getCollections() {
         trpgSessionLogCollection,
         trpgLogStateCollection,
         trpgLogEntryCollection,
+        trpgLogShareCollection,
         // 匯出 TG 相關集合
         tgSubscribersCollection,
         // 匯出 Google 相關集合

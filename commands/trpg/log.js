@@ -42,7 +42,8 @@ module.exports = {
         ]],
         ['parts', '查看場次起訖時間和公開書籤。', [current]],
         ['list', '列出本頻道的日誌。', [legacy]],
-        ['get', '私下取得含日誌全文的連結或文字檔。', [logName, part, includeOoc, legacy]],
+        ['get', '私下取得日誌連結或可匯入的圖文檔案。', [logName, part, includeOoc, legacy]],
+        ['revoke', '撤銷這份日誌所有限時連結，已下載的副本仍會保留。', [logName]],
         ['del', '將已結束的日誌移到回收桶。', [logName, { ...flag('confirm', '確定移至回收桶'), required: true }]],
         ['trash', '列出本頻道可復原的日誌。'],
         ['restore', '從回收桶復原日誌。', [logName]],
@@ -52,7 +53,9 @@ module.exports = {
         ['notes', '只查閱自己寫的私人筆記。', [current, part]],
         ['search', '搜尋日誌，私人筆記不列入結果。', [string('keyword', '搜尋文字', 100, true), current, part, includeOoc]],
         ['stat', '統計公開檢定、發言、理智損失與場次時間。', [current, part, legacy]],
-        ['export', '私下匯出日誌，預設 Word，分享需另行指定。', [logName, format, part, includeOoc, share, legacy]],
+        ['export', '私下匯出日誌，預設 Word，分享需另行指定。', [logName, {
+            ...format, choices: [...format.choices, { name: '畫布匯入檔（限私下）', value: 'json' }]
+        }, part, includeOoc, share, legacy]],
         ['merge', '依序合併匯出兩份日誌，保留原件。', [logName, string('other', '第二份日誌名稱', 100, true), format, includeOoc]]
     ].map(([name, description, options]) => ({ type: Type.Subcommand, name, description, ...(options && { options }) })),
 
