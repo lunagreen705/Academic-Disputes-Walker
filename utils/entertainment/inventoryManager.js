@@ -55,7 +55,43 @@ function createInventoryManager(getStorage) {
         if (result.modifiedCount === 1) return reward;
         const profile = await getProfile(userId);
         if (profile.grantIds?.includes(id)) throw new InventoryError('這筆發放已處理，不會再次發放。');
-        throw new InventoryError('背包已滿（500 件）。');
+        throw new InventoryError(`背包已滿（${MAX_ITEMS} 件）。`);
+    }
+    // Record misses too. Only one update per Taipei day can win, even across workers.
+    async function morningDrop(userId, id, day, score, draw, random = Math.random) {
+        checkId(userId); checkId(id);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isInteger(score) || score < 0 || score > 100) {
+            throw new InventoryError('簽到資料不合法。');
+        }
+        const chance = score >= 95 ? 100 : score >= 75 ? 60 : score >= 60 ? 35 :
+            score >= 40 ? 20 : score >= 20 ? 10 : 5;
+        const update = { $set: { lastMorningRoll: day } };
+        const filter = { _id: userId, grantIds: { $ne: id }, $or: [
+            { lastMorningRoll: { $exists: false } }, { lastMorningRoll: { $lt: day } }
+        ] };
+        let reward = null;
+        if (random() * 100 < chance) {
+            const name = draw('異常物品');
+            if (typeof name !== 'string' || !name.trim() || name.length > 100) {
+                throw new InventoryError('異常物品牌堆暫時無法使用。');
+            }
+            const roll = random();
+            const rarity = roll < 0.01 ? 'SSR' : roll < 0.10 ? 'SR' : roll < 0.40 ? 'R' : 'N';
+            reward = { id, type: 'item', name: name.trim(), rarity, source: '早上好基地',
+                tradeable: true, createdAt: new Date() };
+            filter[`inventory.${MAX_ITEMS - 1}`] = { $exists: false };
+            update.$push = { inventory: reward };
+            update.$addToSet = { grantIds: id };
+        }
+        const { profiles } = getStorage();
+        await profiles.updateOne({ _id: userId }, { $setOnInsert: {
+            inventory: [], equippedTitle: null, grantIds: []
+        } }, { upsert: true });
+        const result = await profiles.updateOne(filter, update);
+        if (result.modifiedCount === 1) return reward;
+        const profile = await getProfile(userId);
+        if (profile.lastMorningRoll >= day || profile.grantIds?.includes(id)) return null;
+        throw new InventoryError(`背包已滿（${MAX_ITEMS} 件）。`);
     }
     async function equip(userId, id) {
         checkId(userId); checkId(id);
@@ -126,7 +162,7 @@ function createInventoryManager(getStorage) {
             return { ...offer, status: 'completed' };
         }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' }));
     }
-    return { getProfile, list, inspect, grantReward, equip, unequip, createTrade, listTrades, acceptTrade, cancelTrade };
+    return { getProfile, list, inspect, grantReward, morningDrop, equip, unequip, createTrade, listTrades, acceptTrade, cancelTrade };
 }
 // Resolve the shared connection only when a command is executed, never at module load.
 const manager = createInventoryManager(() => require('../db/mongodb').getBaseStorage());

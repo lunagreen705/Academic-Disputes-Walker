@@ -1,5 +1,5 @@
 'use strict';
-const { EmbedBuilder, ApplicationCommandOptionType: T, MessageFlags } = require('discord.js');
+const { EmbedBuilder, ApplicationCommandOptionType: T } = require('discord.js');
 const config = require('../../config');
 const inventory = require('../../utils/entertainment/inventoryManager');
 const decks = require('../../utils/entertainment/deckManager');
@@ -10,9 +10,19 @@ const userOption = (required = false) => ({ name: '對象', description: '選擇
 const pageOption = { name: '頁碼', description: '選擇頁數，從 1 開始', type: T.Integer, min_value: 1, max_value: 50 };
 const idOption = (name = '編號', description = '輸入名稱或完整編號') => ({ name, description, type: T.String, required: true, autocomplete: true });
 const sub = (name, description, options = []) => ({ name, description, type: T.Subcommand, options });
-const privateReply = MessageFlags.Ephemeral;
+function expireReply(interaction) {
+    const timer = setTimeout(async () => {
+        try {
+            await interaction.deleteReply();
+        } catch (error) {
+            // A moderator or the author may have already deleted the message.
+            if (error.code !== 10008) console.warn('[ INVENTORY ] 回覆刪除失敗', error.code);
+        }
+    }, 60_000);
+    timer.unref?.();
+}
 function embed(title, description) { return new EmbedBuilder().setColor(config.embedColor || '#0099ff').setTitle(title).setDescription(description || '目前沒有資料。'); }
-function line(item, equipped) { return `${label(item.type)} **${escape(item.name)}**${item.id === equipped ? '（已裝備）' : ''}\n編號：\`${item.id}\``; }
+function line(item, equipped) { return `${label(item.type)}${item.rarity ? '【' + item.rarity + '】' : ''} **${escape(item.name)}**${item.id === equipped ? '（已裝備）' : ''}\n編號：\`${item.id}\``; }
 function tradeLine(t) { return `\`${t._id}\`\n<@${t.from}> 提供 ${escape(t.give.name)} ⇄ <@${t.to}> 提供 ${escape(t.want.name)}\n截止：<t:${Math.floor(+t.expiresAt / 1000)}:R>`; }
 function owners() { const ids = config.ownerID; return Array.isArray(ids) ? ids.map(String) : typeof ids === 'string' ? ids.split(/[\s,]+/).filter(Boolean) : []; }
 function optionValue(interaction, name) { return interaction.options.get(name)?.value; }
@@ -58,8 +68,8 @@ module.exports = {
         const command = interaction.options.getSubcommand();
         const userId = interaction.user.id;
         const options = interaction.options;
-        // Private inventory and trade lists; a newly proposed trade is public in the invoking channel.
-        await interaction.deferReply(command === '交易' ? {} : { flags: privateReply });
+        // All subcommands share one public, short-lived reply.
+        await interaction.deferReply();
         try {
             let result;
             switch (command) {
@@ -77,7 +87,7 @@ module.exports = {
                 case '詳情': {
                     const target = options.getUser('對象') || interaction.user;
                     const item = await inventory.inspect(target.id, options.getString('編號', true));
-                    result = { embeds: [embed(escape(item.name), `${label(item.type)}\n編號：\`${item.id}\`\n取得時間：<t:${Math.floor(+item.createdAt / 1000)}:F>\n可交易：${item.tradeable === false ? '否' : '是'}\n來源：${escape(item.source || '未知')}`)] };
+                    result = { embeds: [embed(escape(item.name), `${label(item.type)}${item.rarity ? '【' + item.rarity + '】' : ''}\n編號：\`${item.id}\`\n取得時間：<t:${Math.floor(+item.createdAt / 1000)}:F>\n可交易：${item.tradeable === false ? '否' : '是'}\n來源：${escape(item.source || '未知')}`)] };
                     break;
                 }
                 case '裝備': {
@@ -131,6 +141,8 @@ module.exports = {
             if (!(error instanceof inventory.InventoryError)) console.error('[ INVENTORY ]', error);
             const message = error instanceof inventory.InventoryError ? error.message : '背包或交易資料庫操作未確認成功，請先查詢收藏及交易狀態再重試。';
             await interaction.editReply({ content: `⚠️ ${message}`, embeds: [], allowedMentions: { parse: [] } }).catch(console.error);
+        } finally {
+            expireReply(interaction);
         }
     }
 };

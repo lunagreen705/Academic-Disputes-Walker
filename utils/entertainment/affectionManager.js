@@ -220,6 +220,7 @@ function addAffection(userId, amount = 1) {
     if (changed || changedDuringAdd) saveData();
 
     return {
+        greetDate: today,
         newAffection:         user.affection,
         optionalSecretReveal: secret,
     };

@@ -1,3 +1,5 @@
+const inventory = require('../utils/entertainment/inventoryManager');
+const decks = require('../utils/entertainment/deckManager');
 const affectionManager = require('../utils/entertainment/affectionManager'); 
 const { EmbedBuilder } = require('discord.js'); 
 
@@ -70,6 +72,17 @@ module.exports = {
           { name: '📎 學術糾紛的反應', value: `${taskEffectMsg}` }
         )
         .setFooter({ text: '由基地生成' });
+
+      try {
+        const item = await inventory.morningDrop(userId, message.id, result.greetDate, taskCompletion, decks.drawFromDeck);
+        if (item) {
+          taskEmbed.addFields({ name: '📦 本次任務意外收穫', value: `【${item.rarity}】${item.name}，已存入背包。` });
+        }
+      } catch (error) {
+        console.error('[ MORNING ] 道具結算失敗', error.message);
+        taskEmbed.addFields({ name: '📦 簽到成功', value: error instanceof inventory.InventoryError
+          ? error.message : '道具入帳狀態未確認，請查看 /背包 物品。' });
+      }
 
       // 傳送回覆與嵌入
       await message.reply({
