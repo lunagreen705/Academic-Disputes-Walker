@@ -21,7 +21,7 @@ Academic Disputes Walker 是基於 [PrimeMusic-Lavalink](https://github.com/Ponn
 | AI 互動 | Gemini API 整合、AI 對話與角色設定管理 |
 | 跨平台通訊 | Discord 機器人、Telegram 指令、訂閱及公告模組 |
 | 社群娛樂 | 塔羅牌占卜、抽牌、好感度互動 |
-| [TRPG 輔助](docs/TRPG.md) | Call of Cthulhu（CoC）複合擲骰、技能檢定、頻道日誌及 Word 匯出 |
+| [TRPG 輔助](docs/TRPG.md) | Call of Cthulhu（CoC）調查員卡、進階擲骰、技能與理智檢定、分場日誌、書籤、玩家統計及 HTML／Word／TXT 匯出 |
 | 日常工具 | 天氣查詢、任務設定、資料與圖書管理相關模組 |
 | 排程與自動化 | 定時任務、個人任務及 GitHub API 資料同步 |
 | 資料與授權 | MongoDB 資料管理、Google OAuth 2.0 授權整合 |
