@@ -2,7 +2,7 @@
 const { EmbedBuilder, ApplicationCommandOptionType: Type } = require('discord.js');
 const config = require('../../../config.js');
 const { rollExpression, percentile, rollSingle, RollError, check, rules } = require('../roll');
-const { recordRoll } = require('../logManager');
+const { recordRoll, channelRule } = require('../logManager');
 const { CardError, targetFor } = require('../investigator');
 const { forPlayer } = require('../investigatorStore');
 
@@ -13,7 +13,7 @@ const checkOptions = [
         { name: '獎勵 1 顆', value: 1 }, { name: '獎勵 2 顆', value: 2 },
         { name: '懲罰 1 顆', value: -1 }, { name: '懲罰 2 顆', value: -2 }
     ] },
-    { name: 'rule', type: Type.String, description: '本次檢定的房規，預設沿用原房規',
+    { name: 'rule', type: Type.String, description: '本次檢定的房規，預設沿用頻道房規',
         choices: Object.entries(rules).map(([value, name]) => ({ value, name })) },
     hiddenOption
 ];
@@ -109,9 +109,10 @@ async function rollAbilityRa(interaction, skillName, target) {
     const skill = skillName.trim();
     if (!skill || skill.length > 200) return invalid(interaction, new RollError('技能名稱限 1 到 200 字。'));
     const modifier = interaction.options.getInteger('bonus') ?? 0;
-    const rule = interaction.options.getString('rule') ?? 'original';
+    const selectedRule = interaction.options.getString('rule');
     const useCard = target == null;
     return publish(interaction, async () => {
+        const rule = selectedRule ?? await channelRule(interaction);
         const card = useCard ? await forPlayer(interaction).run('show') : null;
         const value = card ? targetFor(card, skill) : target;
         const dice = percentile(modifier);
