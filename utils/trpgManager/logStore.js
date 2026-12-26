@@ -28,7 +28,7 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
         const task = Promise.allSettled([previous, ready]).then(async ([, reply]) => {
             if (reply.status === 'rejected') throw reply.reason;
             await ensureIndexes();
-            return work(key);
+            return work(key, reply.value);
         });
         // A failed write must not break subsequent operations.
         const cleanup = () => { if (queues.get(key) === tail) queues.delete(key); };
@@ -37,8 +37,9 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
         return task;
     }
 
-    function append(scope, entry, published) {
-        return ordered(scope, published, async key => {
+    function append(scope, pending) {
+        return ordered(scope, pending, async (key, entry) => {
+            if (!entry) return;
             // Reserve a sequence and get the active session together. No upsert for chat.
             const state = await states.findOneAndUpdate(
                 { _id: key, isLogging: true }, { $inc: { sequence: 1 } },

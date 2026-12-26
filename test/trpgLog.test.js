@@ -6,6 +6,8 @@ const vm = require('node:vm');
 const storeModule = require('../utils/trpgManager/logStore');
 const output = require('../utils/trpgManager/logOutput');
 const roll = require('../utils/trpgManager/roll');
+const investigator = require('../utils/trpgManager/investigator');
+const { roster } = require('../utils/trpgManager/investigatorStore');
 
 // Model the MongoDB calls used by the store. Reads return independent copies.
 class Collection {
@@ -31,7 +33,18 @@ class Collection {
     async findOne(query) {
         return structuredClone(this.rows.find(row => this.matches(row, query)) || null);
     }
+    async replaceOne(query, replacement) {
+        const i = this.rows.findIndex(row => this.matches(row, query));
+        if (i < 0) return { matchedCount: 0 };
+        this.rows[i] = structuredClone(replacement);
+        return { matchedCount: 1 };
+    }
     async insertOne(doc) {
+        if (doc._id != null) {
+            if (this.rows.some(row => row._id === doc._id)) throw Object.assign(new Error('duplicate'), { code: 11000 });
+            this.rows.push(structuredClone(doc));
+            return { insertedId: doc._id };
+        }
         if (this.index?.options?.unique && doc.channelId && this.rows.some(row =>
             Object.keys(this.index.keys).every(key => row[key] === doc[key]))) {
             throw Object.assign(new Error('duplicate'), { code: 11000 });
@@ -64,6 +77,7 @@ class Collection {
 
 function database() {
     return {
+        cocCharacterCollection: new Collection(),
         trpgSessionLogCollection: new Collection(),
         trpgLogStateCollection: new Collection(),
         trpgLogEntryCollection: new Collection()
@@ -106,7 +120,7 @@ test('a delayed publication cannot cross an end boundary or stall another channe
     await command(a, 'new', '第一場');
     let finish;
     const pending = new Promise(resolve => { finish = resolve; });
-    const first = append(a, chat('first'), pending);
+    const first = append(a, pending.then(() => chat('first')));
     const second = append(a, chat('second'));
     const closed = command(a, 'end');
     const last = append(a, chat('after'));
@@ -132,8 +146,7 @@ test('only unique, published ra results count, with all six grades and no chat k
         await append(a, entry);
         await append(a, entry);
     }
-    await assert.rejects(append(a, { ...chat('未發送'), type: 'check', command: 'ra', result: 'hard' },
-        Promise.reject(new Error('failed'))), /failed/);
+    await assert.rejects(append(a, Promise.reject(new Error('failed'))), /failed/);
     const stat = await command(a, 'stat');
     assert.deepEqual(stat.counts, { critical: 1, extreme: 1, hard: 1, success: 1, failure: 1, fumble: 1 });
     assert.match(output.statistics(stat), /共 6 次\n成功 4 次.*\n失敗 2 次/);
@@ -200,16 +213,20 @@ function bot() {
     });
     manager.initialize(db);
     const event = load('events/logCreate', { '../utils/trpgManager/logManager': manager });
+    const playerStore = { forPlayer: interaction => roster(db.cocCharacterCollection, interaction) };
     const dice = load('utils/trpgManager/cocManager/dice', {
+        '../investigator': investigator, '../investigatorStore': playerStore,
         '../../../config.js': {}, '../logManager': manager,
         '../roll': { ...roll, rollSingle: n => roll.rollSingle(n, () => 0.41),
             percentile: modifier => roll.percentile(modifier, () => 0.41),
             rollExpression: text => roll.rollExpression(text, () => 0.42) }
     });
     const commands = {};
-    for (const name of ['log', 'r', 'rd', 'ra']) {
+    for (const name of ['log', 'r', 'rd', 'ra', 'pc', 'sc']) {
         commands[name] = load('commands/trpg/' + name, {
-            '../../utils/trpgManager/logManager': manager, '../../utils/trpgManager/cocManager/dice.js': dice
+            '../../utils/trpgManager/logManager': manager, '../../utils/trpgManager/cocManager/dice.js': dice,
+            '../../utils/trpgManager/investigator': investigator, '../../utils/trpgManager/investigatorStore': playerStore,
+            '../../utils/trpgManager/cocManager/dice': dice
         });
     }
     const channel = { id: 'a', async send(payload) { sent.push(payload); } };
@@ -227,7 +244,10 @@ function bot() {
             getSubcommand: () => opts.action, getString: key => opts[key] ?? null,
             getInteger: key => opts[key], getBoolean: key => opts[key] ?? null
         },
-        async deferReply(payload) { assert.equal(payload.ephemeral, true); this.deferred = true; },
+        async deferReply(payload) {
+            assert.equal(payload.ephemeral, name === 'log' || name === 'pc' || opts.hidden === true);
+            this.deferred = true;
+        },
         async editReply(payload) { replies.push(payload); },
         async reply(payload) { replies.push(payload); },
         ...overrides
@@ -344,4 +364,146 @@ test('public rolls save reason, repeated results and selected rule without dupli
     await slash('r', { expression: '10#50d1000k50', reason: '長'.repeat(100) });
     assert.ok(replies.at(-1).embeds[0].description.length <= 4096);
     assert.equal(db.trpgLogEntryCollection.rows[2].results.length, 10);
+});
+
+test('rosters are player/guild scoped, bind per channel, follow renames and require delete confirmation', async () => {
+    const collection = database().cocCharacterCollection;
+    const user = { id: 'user' };
+    const home = roster(collection, { ...a, user });
+    const other = roster(collection, { ...b, user });
+    const foreign = roster(collection, { ...a, user, guildId: 'other' });
+    const stranger = roster(collection, { ...a, user: { id: 'someone' } });
+    const card = await home.run('new', { name: 'Alice' });
+    await assert.rejects(home.run('new', { name: 'Ａlice' }), /同名/);
+    await assert.rejects(other.run('show'), /選卡/);
+    await assert.rejects(foreign.run('use', { name: 'Alice' }), /找不到/);
+    await assert.rejects(stranger.run('delete', { name: 'Alice', confirm: true }), /找不到/);
+    await other.run('new', { name: 'Bob' });
+    assert.equal((await home.run('show')).id, card.id);
+    assert.equal((await other.run('show')).name, 'Bob');
+    await other.run('use', { name: 'alice' });
+    await home.run('rename', { name: '陳醫師' });
+    assert.equal((await other.run('show')).name, '陳醫師');
+    await assert.rejects(other.run('delete', { name: '陳醫師', confirm: false }), /confirm/);
+    await home.run('delete', { name: '陳醫師', confirm: true });
+    await assert.rejects(other.run('show'), /選卡/);
+    await assert.rejects(home.run('show'), /選卡/);
+    assert.equal((await other.run('list')).cards.length, 1);
+});
+
+test('a stale write, duplicate name or invalid edit cannot overwrite saved stats', async () => {
+    const collection = database().cocCharacterCollection;
+    const sheet = roster(collection, { ...a, user: { id: 'user' } });
+    await sheet.run('new', { name: '小林', san: 70 });
+    const updates = await Promise.allSettled([-5, -10].map(change => sheet.run('adjust', { stat: 'san', change })));
+    assert.equal(updates.filter(row => row.status === 'fulfilled').length, 1);
+    assert.match(updates.find(row => row.status === 'rejected').reason.message, /沒有覆寫/);
+    const saved = await sheet.run('show');
+    assert.ok([60, 65].includes(saved.stats.san));
+    await assert.rejects(sheet.run('set', { dex: 30, san: 100 }), /整數/);
+    assert.deepEqual(await sheet.run('show'), saved);
+});
+
+test('pc management is private, skill checks use the active sheet, explicit zero bypasses it', async () => {
+    const { slash, message, db, replies, errors } = bot();
+    await message('log new 調查');
+    await slash('pc', { action: 'new', name: '陳醫師', pow: 60, occupation: '醫師', age: 32 });
+    assert.match(replies.at(-1).embeds[0].description, /醫師.*32 歲/);
+    await slash('pc', { action: 'skill', skill: '偵查', value: 60 });
+    await slash('pc', { action: 'set', dex: 72 });
+    await slash('pc', { action: 'list' });
+    assert.match(replies.at(-1).content, /▶ 陳醫師/);
+    await slash('ra', { skill: '偵察', bonus: 1 });
+    assert.match(replies.at(-1).embeds[0].description, /陳醫師/);
+    await slash('ra', { skill: 'DEX', hidden: true });
+    assert.match(replies.at(-1).embeds[0].description, /72/);
+    await slash('ra', { skill: '閃避' });
+    await slash('ra', { skill: '偵查', target: 0 });
+    await slash('pc', { action: 'forget', skill: '偵查' });
+    await slash('ra', { skill: '偵查' });
+    assert.match(replies.at(-1).content, /查無/);
+    const rows = db.trpgLogEntryCollection.rows;
+    assert.deepEqual(rows.map(row => row.target), [60, 36, 0]);
+    assert.equal(rows[0].cardName, '陳醫師');
+    assert.equal(rows[2].cardName, undefined);
+    assert.equal(rows[0].stats, undefined);
+    assert.deepEqual(errors, []);
+});
+
+test('sanity checks persist once, honor hidden and never affect ra totals', async () => {
+    const { slash, message, db, replies } = bot();
+    await message('log new 夜晚');
+    await slash('pc', { action: 'new', name: '林', san: 60 });
+    const options = { success: '3', failure: '3' };
+    await slash('sc', options, 1, { id: 'duplicate' });
+    await slash('sc', options, 1, { id: 'duplicate' });
+    assert.match(replies.at(-1).content, /已處理過/);
+    await slash('sc', { ...options, hidden: true });
+    const [saved] = db.cocCharacterCollection.rows;
+    assert.ok(saved.recent.every(id => typeof id === 'string'));
+    assert.equal(saved.checks, undefined);
+    await slash('sc', { success: '1', failure: 'bad' });
+    assert.match(replies.at(-1).content, /損失請填/);
+    await slash('pc', { action: 'show' });
+    assert.match(replies.at(-1).embeds[0].description, /SAN 54\/99/);
+    assert.deepEqual(db.trpgLogEntryCollection.rows.map(row => row.command), ['sc']);
+    await slash('log', { action: 'stat' });
+    assert.match(replies.at(-1).content, /共 0 次/);
+});
+
+test('a slow card lookup cannot move a check into the next transcript; manual target works without MongoDB', async () => {
+    const { message, slash, db, replies } = bot();
+    await message('log new 第一團');
+    await slash('pc', { action: 'new', name: 'K', dex: 55 });
+    const collection = db.cocCharacterCollection;
+    const read = collection.findOne.bind(collection);
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    collection.findOne = async query => { await pending; return read(query); };
+    const check = slash('ra', { skill: '敏捷' });
+    const close = message('log halt');
+    const open = message('log new 第二團');
+    await new Promise(resolve => setImmediate(resolve));
+    release();
+    await Promise.all([check, close, open]);
+    assert.equal(db.trpgLogEntryCollection.rows[0].sessionId, db.trpgSessionLogCollection.rows[0]._id);
+    collection.findOne = async () => { throw Error('offline'); };
+    await slash('ra', { skill: '手動', target: 80 });
+    assert.match(replies.at(-1).embeds[0].description, /80/);
+    await slash('ra', { skill: '敏捷' });
+    assert.match(replies.at(-1).content, /無法確認/);
+    assert.equal(db.trpgLogEntryCollection.rows.length, 2);
+});
+
+test('replayed adjustments do not charge twice, and a card with 80 long skill names fits a private embed', async () => {
+    const { slash, db, replies } = bot();
+    await slash('pc', { action: 'new', name: '博士', con: 50, siz: 50, occupation: '研'.repeat(50) });
+    for (let i = 0; i < 2; i++) {
+        await slash('pc', { action: 'adjust', stat: 'hp', change: -4 }, 1, { id: 'hit' });
+    }
+    assert.match(replies.at(-1).content, /已處理過/);
+    const [saved] = db.cocCharacterCollection.rows;
+    const [card] = saved.cards;
+    assert.equal(card.stats.hp, 6);
+    for (let i = 0; i < 80; i++) investigator.setSkill(card, String(i).padStart(32, '術'), 100);
+    assert.throws(() => investigator.setSkill(card, '第 81 項', 10), /80/);
+    await slash('pc', { action: 'show' });
+    assert.ok(replies.at(-1).embeds[0].description.length <= 4096);
+});
+
+test('dice, log and investigator options respect the Discord size limit, unique names and required-first order', () => {
+    const { commands } = bot();
+    function verify(options) {
+        assert.ok(options.length <= 25);
+        assert.equal(new Set(options.map(field => field.name)).size, options.length);
+        let optional = false;
+        for (const field of options) {
+            assert.ok(field.name.length <= 32 && field.description.length <= 100);
+            assert.ok([1, 3, 4, 5].includes(field.type));
+            if (!field.required) optional = true;
+            else assert.equal(optional, false);
+            if (field.options) verify(field.options);
+        }
+    }
+    for (const command of Object.values(commands)) verify(command.options);
 });

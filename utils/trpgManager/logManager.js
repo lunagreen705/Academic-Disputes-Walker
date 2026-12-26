@@ -77,16 +77,18 @@ async function handleLogCommand(source, action, logName, legacy = false) {
     }
 }
 
-async function record(source, entry, published) {
+async function record(source, pending) {
     const scope = scopeOf(source);
     if (!store || !scope.guildId || !scope.channelId || !source.id) return;
     const author = source.user || source.author;
     try {
-        await store.append(scope, {
-            ...entry, eventId: (source.user ? 'interaction:' : 'message:') + source.id,
+        const metadata = {
+            eventId: (source.user ? 'interaction:' : 'message:') + source.id,
             authorId: author.id, authorName: source.member?.displayName || author.username,
             at: source.createdAt || new Date()
-        }, published);
+        };
+        // Queue immediately, including when resolving stats from a character sheet.
+        await store.append(scope, Promise.resolve(pending).then(entry => entry && { ...entry, ...metadata }));
     } catch (error) {
         // A database failure must never trigger a second Discord reply or a reroll.
         console.error('[TRPG] 無法記錄事件', error.message);
@@ -98,8 +100,8 @@ function recordMessage(message) {
     return record(message, { type: 'message', text: message.content });
 }
 
-function recordRoll(interaction, entry, published) {
-    return record(interaction, entry, published);
+function recordRoll(interaction, published) {
+    return record(interaction, published);
 }
 
 module.exports = { initialize, handleLogCommand, recordMessage, recordRoll };
