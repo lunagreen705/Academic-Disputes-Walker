@@ -226,6 +226,7 @@ client.login(config.TOKEN || process.env.TOKEN).catch((e) => {
 });
 
 // ========== Express 網頁伺服器 ==========
+if (process.env.TRPG_PUBLIC_BASE_URL) logModule.installRoutes(app);
 
 try {
   // 讀取並解析 client_secret.json
@@ -289,4 +290,6 @@ try {
 
 } catch (error) {
   console.warn(`${colors.yellow}[OAUTH2]${colors.reset} ⚠️ 未找到 client_secret.json，Google Drive 相關功能將停用。`);
+  // The TRPG reader does not require Google credentials.
+  if (process.env.TRPG_PUBLIC_BASE_URL) app.listen(port);
 }

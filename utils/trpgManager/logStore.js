@@ -25,7 +25,8 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
             indexes = Promise.all([
                 sessions.createIndex({ guildId: 1, channelId: 1, logName: 1 },
                     { unique: true, partialFilterExpression: { channelId: { $exists: true } } }),
-                entries.createIndex({ sessionId: 1, sequence: 1 })
+                entries.createIndex({ sessionId: 1, sequence: 1 }),
+                entries.createIndex({ 'images.id': 1 }, { sparse: true })
             ]).catch(error => { indexes = null; throw error; });
         }
         return indexes;
@@ -120,7 +121,10 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
         return ordered(scope, pending, async (key, entry) => {
             if (!entry) return;
             const state = known.get(key) || await readState(key);
-            if (state?.isLogging && state.sessionId) return capture(scope, key, state, entry);
+            if (!state?.isLogging || !state.sessionId) return;
+            // Delay attachment downloads until the queue confirms this message belongs to a log.
+            const value = typeof entry === 'function' ? await entry() : entry;
+            if (value) return capture(scope, key, state, value);
         });
     }
 
@@ -146,7 +150,7 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
         const needle = options.keyword?.trim().toLowerCase();
         if (action === 'search' && !needle) throw new LogError('請指定搜尋文字。');
         // The display text contains the full roll breakdown. Skip raw dice arrays on reads.
-        const projection = { results: 0, groups: 0, candidates: 0 };
+        const projection = { results: 0, groups: 0, candidates: 0, imageData: 0 };
         if (action === 'stat') projection.text = 0;
         for await (const row of entries.find(query, { projection }).sort({ sequence: 1 })) {
             if (row.type === 'note' && (action !== 'notes' || row.authorId !== options.authorId)) continue;
@@ -190,7 +194,7 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
                 }
                 return { ...health, state: await changeState(key, state, settings) };
             }
-            if (!legacy && (pending || health.blocked) && !['off', 'mark', 'note', 'npc', 'narrate'].includes(action)) {
+            if (!legacy && (pending || health.blocked) && !['off', 'revoke', 'mark', 'note', 'npc', 'narrate'].includes(action)) {
                 throw new LogError('仍有資料待補寫，請先用 /log retry。可先用 /log off 暫停。');
             }
             if (['mark', 'note', 'npc', 'narrate'].includes(action)) {
@@ -211,7 +215,7 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
                 const part = (session?.parts?.length || 0) + 1;
                 const title = options.chapter ? validName(options.chapter) : '第 ' + part + ' 場';
                 // No activation or session creation until the public notice succeeds.
-                await options.announce?.(`📖 ${action === 'new' ? '開始' : '繼續'}記錄「${name}」 · ${title}`);
+                await options.announce?.(`📖 ${action === 'new' ? '開始' : '繼續'}記錄「${name}」 · ${title}。記錄期間將保存文字及圖片附件。`);
                 const startedAt = now();
                 const parts = session?.parts || [];
                 // Recover an interrupted activation or finalization without double-counting an open interval.
@@ -262,9 +266,12 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
                 throw new LogError('請先結束日誌。');
             }
             switch (action) {
+                case 'revoke':
+                    await sessions.updateOne(id, { $inc: { linkVersion: 1 } });
+                    return { name };
                 case 'del':
                     if (!options.confirm) throw new LogError('請用 /log del 並設定 confirm:true 確認移至回收桶。');
-                    await sessions.updateOne(id, { $set: { deletedAt: now() } });
+                    await sessions.updateOne(id, { $set: { deletedAt: now() }, $inc: { linkVersion: 1 } });
                     return { name };
                 case 'restore':
                     await sessions.updateOne(id, { $unset: { deletedAt: '' } });

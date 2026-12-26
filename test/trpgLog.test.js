@@ -16,9 +16,14 @@ class Collection {
     next = 0;
     async createIndex(keys, options) { this.index = { keys, options }; }
     matches(row, query) {
-        return Object.entries(query).every(([key, value]) =>
-            value?.$exists != null ? (key in row) === value.$exists :
-                value?.$ne != null ? row[key] !== value.$ne : row[key] === value);
+        return Object.entries(query).every(([key, value]) => {
+            if (key === 'images.id') return !!row.images?.some(image => image.id === value);
+            const field = key.split('.').reduce((object, name) => object?.[name], row);
+            if (value?.$exists != null) return (field !== undefined) === value.$exists;
+            if (value?.$lte != null) return field <= value.$lte;
+            if (value?.$nin) return !value.$nin.includes(field);
+            return value?.$ne != null ? field !== value.$ne : field === value;
+        });
     }
     find(query) {
         const rows = structuredClone(this.rows.filter(row => this.matches(row, query)));
@@ -82,7 +87,8 @@ function database() {
         cocCharacterCollection: new Collection(),
         trpgSessionLogCollection: new Collection(),
         trpgLogStateCollection: new Collection(),
-        trpgLogEntryCollection: new Collection()
+        trpgLogEntryCollection: new Collection(),
+        trpgLogShareCollection: new Collection()
     };
 }
 const a = { guildId: 'g', channelId: 'a' };
@@ -175,18 +181,45 @@ test('legacy sessions are read-only, guild-scoped and never implicitly activated
     assert.equal((await command(a, 'get', '舊')).records.length, 0);
 });
 
-test('short renderer links round-trip Unicode, long transcripts retain all text in a file', () => {
-    const data = { session: { ...a, logName: '雨 / 夜', createdAt: new Date() }, records: [chat('偵查🎲\n第二行')] };
-    const short = output.renderLog(data);
-    const encoded = short.content.match(/data=([^&]+)&/)[1];
-    assert.equal(decodeURIComponent(Buffer.from(encoded, 'base64').toString()), output.transcript(data));
-    data.records.push(chat('長'.repeat(3000) + '末行'));
-    const long = output.renderLog(data);
-    assert.match(long.files[0].name, /^[^/]+\.txt$/);
-    assert.equal(long.files[0].attachment.toString(), output.transcript(data));
+test('unhosted /log get returns a private file for both short and long texts', async () => {
+    const { message, slash, replies, sent } = bot();
+    const name = '雨 / 夜';
+    await slash('log', { action: 'new', 'log-name': name });
+    for (const text of ['偵查🎲\n第二行', '長'.repeat(3000) + '末行']) {
+        await message(text);
+        await slash('log', { action: 'get', 'log-name': name });
+        const result = replies.at(-1);
+        assert.doesNotMatch(result.content, /https?:|data=/);
+        assert.match(result.files[0].name, /^[^/]+\.trpg\.json$/);
+        const doc = JSON.parse(result.files[0].attachment);
+        assert.equal(doc.name, name);
+        assert.equal(doc.entries.at(-1).text, text);
+    }
+    assert.equal(sent.length, 1);
 });
+
+test('TXT retains speaker, dialogue, checks and bookmarks for import', () => {
+    const data = {
+        session: { ...a, logName: '午夜列車', createdAt: new Date('2026-12-26T12:00:00Z') },
+        records: [
+            { ...chat('「有人嗎？」'), authorName: '小林', type: 'dialogue' },
+            { ...chat('偵查 42 / 60'), authorName: '阿澄', type: 'check', command: 'ra' },
+            { ...chat('🔖 車票'), authorName: '守秘人', type: 'mark' },
+            { ...chat('不公開'), type: 'note' }
+        ]
+    };
+    const text = output.transcript(data);
+    const headers = [...text.matchAll(/^\[[^\]\n]+\] (.+):\n(.+)$/gm)];
+    assert.deepEqual(headers.map(m => [m[1], m[2]]), [
+        ['小林 · 對話', '「有人嗎？」'], ['阿澄 · /ra', '偵查 42 / 60'], ['守秘人 · 書籤', '🔖 車票']
+    ]);
+    assert.doesNotMatch(text, /不公開/);
+    const legacy = { legacy: true, session: { ...a, logName: '舊版', content: '[時間] 玩家:\n原文' } };
+    assert.equal(output.transcript(legacy), legacy.session.content);
+});
+
 // Load the real Discord entry points with deterministic dice and no client credentials.
-function bot() {
+function bot(options = {}) {
     class Embed {
         setColor() { return this; }
         setTitle(text) { this.title = text; return this; }
@@ -213,9 +246,11 @@ function bot() {
     }
     const manager = load('utils/trpgManager/logManager', {
         '../../config': { ownerID: ['owner'] }, './logStore': storeModule, './logOutput': output,
+        './logWeb': require('../utils/trpgManager/logWeb'),
+        './logMedia': require('../utils/trpgManager/logMedia'),
         './logRetry': { createJournal }
     });
-    manager.initialize(db, { journal: createJournal(null), autoRetry: false });
+    manager.initialize(db, { journal: createJournal(null), autoRetry: false, web: { origin: '' }, ...options });
     const event = load('events/logCreate', { '../utils/trpgManager/logManager': manager });
     const playerStore = { forPlayer: interaction => roster(db.cocCharacterCollection, interaction) };
     const dice = load('utils/trpgManager/cocManager/dice', {
@@ -262,7 +297,7 @@ function bot() {
 
 test('slash and text commands share permission checks and log only player chat and valid rolls', async () => {
     const { message, slash, sent, replies, db, errors, commands } = bot();
-    assert.equal(commands.log.options.length, 22);
+    assert.equal(commands.log.options.length, 23);
     await message('log new 未授權', 0);
     await slash('log', { action: 'new', 'log-name': '未授權' }, 0);
     assert.equal(sent.length, 0);
@@ -304,7 +339,8 @@ test('legacy access requires admin or bot owner and stays private', async () => 
     await slash('log', opts, 2);
     assert.match(replies.at(-1).content, /封存/);
     await slash('log', { ...opts, action: 'get', 'log-name': '封存' }, 0, { user: { id: 'owner' } });
-    assert.match(replies.at(-1).content, /日誌連結/);
+    assert.doesNotMatch(replies.at(-1).content, /https?:|data=|私密內容/);
+    assert.equal(replies.at(-1).files[0].attachment.toString(), '私密內容');
     assert.equal(sent.length, 0);
 });
 
@@ -795,4 +831,226 @@ test('V1.2 entries survive a continuation as unnumbered history without invented
     assert.match(output.transcript(data), /未分場紀錄[\s\S]+舊場次[\s\S]+第 1 場[\s\S]+新場次/);
     const part = await command(a, 'get', '先前的團', false, null, { part: 1 });
     assert.deepEqual(part.records.map(row => row.text), ['新場次']);
+});
+
+const { captureImages } = require('../utils/trpgManager/logMedia');
+const { createShares, registerRoutes } = require('../utils/trpgManager/logWeb');
+const attachment = (name, extra = {}) => ({
+    name, contentType: 'image/png', url: 'https://cdn.discordapp.com/attachments/12/34/picture.png?ex=secret', ...extra
+});
+async function pngResponse() {
+    const bytes = await require('sharp')({ create: {
+        width: 48, height: 32, channels: 4, background: { r: 10, g: 100, b: 240, alpha: 0.8 }
+    } }).png().toBuffer();
+    return new Response(bytes);
+}
+
+test('record only while active, handle image-only and mixed Discord messages in order, preserve text on failure', async () => {
+    let calls = 0;
+    const request = async (url, opts) => {
+        assert.equal(opts.redirect, 'error');
+        calls++;
+        return pngResponse();
+    };
+    const { message, slash, db, replies, sent } = bot({ request });
+    const files = { attachments: new Map([[1, attachment('地圖.png')]]) };
+    await message('', 1, files);
+    await message('log new 線索');
+    assert.match(sent.at(-1).content, /圖片附件/);
+    const first = message('', 1, files);
+    const second = message('這是照片', 1, { attachments: [
+        attachment('A.png'), attachment('B.png', { size: 9 * 1024 * 1024 }), attachment('SPOILER_C.png')
+    ] });
+    await message('log off');
+    await Promise.all([first, second]);
+    await message('', 1, files);
+    assert.equal(calls, 3);
+    const rows = db.trpgLogEntryCollection.rows;
+    assert.deepEqual(rows.map(r => r.text), ['', '這是照片']);
+    assert.deepEqual(rows[1].images.map(i => i.available), [true, false, true]);
+    assert.equal(rows[1].images[2].spoiler, true);
+    assert.doesNotMatch(JSON.stringify(rows), /discordapp|ex=secret/);
+    await slash('log', { action: 'get', 'log-name': '線索' });
+    const archive = replies.at(-1).files[0];
+    assert.match(archive.name, /\.trpg\.json$/);
+    const doc = JSON.parse(archive.attachment);
+    assert.equal(doc.version, 1);
+    assert.match(doc.entries[0].images[0].dataUrl, /^data:image\/png;base64,/);
+    assert.equal(doc.entries[1].images[1].available, false);
+    assert.equal(doc.entries[1].images[1].width, 1);
+    assert.equal(doc.entries[1].images[1].dataUrl, undefined);
+    assert.doesNotMatch(archive.attachment.toString(), /authorId|eventId|channelId|imageData|guildId/);
+    await slash('log', { action: 'export', format: 'json', share: true, 'log-name': '線索' });
+    assert.match(replies.at(-1).content, /私下/);
+});
+
+test('reject non-Discord URLs, wrong paths, redirects, forged images and large downloads independently', async () => {
+    let calls = 0;
+    const { images, imageData } = await captureImages([
+        attachment('a.png', { url: 'https://cdn.discordapp.com.example.org/attachments/12/34/x.png' }),
+        attachment('b.png', { url: 'https://cdn.discordapp.com/other/12/34/x.png' }),
+        attachment('c.png', { url: 'http://cdn.discordapp.com/attachments/12/34/x.png' }),
+        attachment('d.png'), attachment('e.png'), attachment('f.png'), attachment('valid.png')
+    ], async () => {
+        switch (++calls) {
+            case 1: return new Response(null, { status: 302 });
+            case 2: return new Response('<svg onload="alert(1)"/>');
+            case 3: return new Response(null, { headers: { 'Content-Length': '9000000' } });
+            default: return pngResponse();
+        }
+    });
+    assert.equal(calls, 4);
+    assert.equal(Object.keys(imageData).length, 1);
+    assert.deepEqual(images.map(i => i.available), [false, false, false, false, false, false, true]);
+});
+
+test('offline files preserve actual pixels, escape captions, hide spoilers and survive missing bytes', async () => {
+    const saved = await captureImages([attachment('"><script>.png'), attachment('SPOILER_隱藏.png')], pngResponse);
+    const data = { session: { ...a, logName: '列車', createdAt: new Date() }, records: [
+        { ...chat('第一行\n第二行'), ...saved, sequence: 1 },
+        { ...chat('私人'), ...saved, type: 'note', sequence: 2 }
+    ] };
+    const file = async (format, load) => (await output.exportFile(data, format, load)).files[0].attachment;
+    const html = (await file('html')).toString();
+    assert.equal((html.match(/<img /g) || []).length, 2);
+    assert.doesNotMatch(html, /<script>|SPOILER_|私人|discordapp|https?:/);
+    assert.match(html, /<details><summary>劇透圖片/);
+    const pixels = Buffer.from(html.match(/data:image\/png;base64,([^"]+)/)[1], 'base64');
+    const decoded = await require('sharp')(pixels).raw().toBuffer({ resolveWithObject: true });
+    assert.deepEqual([decoded.info.width, decoded.info.height], [48, 32]);
+    const txt = (await file('txt')).toString();
+    assert.match(txt, /第二行\n\[圖片：.*\]\n\[劇透圖片\]/);
+    assert.doesNotMatch(txt, /SPOILER_|私人/);
+    const lost = (await file('html', async () => { throw Error('not found'); })).toString();
+    assert.match(lost, /第二行[\s\S]*圖片無法讀取/);
+    assert.doesNotMatch(lost, /<img /);
+    const word = await file('docx');
+    // File names in the zip's central directory are uncompressed.
+    assert.match(word.toString('latin1'), /word\/media\/[^/]{1,80}\.png/);
+    data.records[0].images = [saved.images[1]];
+    assert.doesNotMatch((await file('docx')).toString('latin1'), /word\/media\/[^/]{1,80}\.png/);
+});
+
+test('web grants bind the selected chapter, scope, OOC flag, timeline, image IDs, and revocation version', async () => {
+    let now = 0;
+    const web = { origin: 'https://bot.example.org', now: () => now, canvas: Buffer.from('canvas') };
+    const { message, slash, replies, db } = bot({ web, request: pngResponse });
+    const service = createShares(db, web);
+    const files = { attachments: [attachment('票.png')] };
+    const name = '車站';
+    const action = (action, other, level) => slash('log', { action, 'log-name': name, ...other }, level);
+    await action('new');
+    await message('上集', 1, files);
+    await action('off');
+    await action('on', { chapter: '下集' });
+    await message('「開門」', 1, files);
+    await message('((旁觀))', 1, files);
+    await action('note', { text: '密碼' });
+    await action('get', { part: 2 });
+    const link = replies.at(-1).content;
+    assert.doesNotMatch(link, /開門|data=|旁觀|密碼/);
+    const token = link.match(/<https:\/\/bot\.example\.org\/trpg\/#\/log\/([\w-]{43})>/)[1];
+    assert.doesNotMatch(JSON.stringify(db.trpgLogShareCollection.rows), new RegExp(token));
+    await message('未來訊息', 1, files);
+    await message('log new 車站', 1, b);
+    await message('別的頻道', 1, { ...b, ...files });
+    const visible = (await service.resolve(token)).body;
+    assert.deepEqual(visible.entries.map(e => e.text), ['「開門」']);
+    assert.equal(visible.entries[0].chapter, '下集');
+    assert.doesNotMatch(JSON.stringify(visible), /密碼|imageData|dataUrl|authorId|channelId|guildId|未來訊息/);
+    const id = visible.entries[0].images[0].id;
+    const photo = await service.resolve(token, id);
+    assert.equal(photo.type, 'image/png');
+    assert.ok(photo.body.length);
+    for (const row of db.trpgLogEntryCollection.rows) {
+        if (row.images && row.images[0].id !== id) assert.equal(await service.resolve(token, row.images[0].id), undefined);
+    }
+    assert.equal(await service.resolve(token, '../../a'), undefined);
+    assert.equal(await service.resolve('x'.repeat(43)), undefined);
+    await action('revoke', {}, 0);
+    assert.ok(await service.resolve(token));
+    await action('revoke');
+    assert.equal(await service.resolve(token), undefined);
+    assert.equal(await service.resolve(token, id), undefined);
+    const getToken = async () => {
+        await action('get', { 'include-ooc': true });
+        return replies.at(-1).content.match(/#\/log\/([\w-]{43})/)[1];
+    };
+    const next = await getToken();
+    assert.deepEqual((await service.resolve(next)).body.entries.map(e => e.text),
+        ['上集', '「開門」', '((旁觀))', '未來訊息']);
+    now += 7 * 86400000;
+    assert.equal(await service.resolve(next), undefined);
+    const last = await getToken();
+    await action('halt');
+    await action('del', { confirm: true });
+    await action('restore');
+    assert.equal(await service.resolve(last), undefined);
+});
+
+test('API uses authorization header only, disallows foreign browser origins, no caching', async () => {
+    const handlers = {};
+    const token = 'z'.repeat(43);
+    registerRoutes({ get: (path, handler) => { handlers[path] = handler; }, options() {} },
+        () => ({ resolve: async value => value === token && { type: 'application/json', body: { version: 1 } } }),
+        { origin: 'https://bot.example.org', canvas: Buffer.from('canvas') });
+    async function http(method, headers) {
+        const result = { headers: {}, set(obj) { Object.assign(this.headers, obj); },
+            status(n) { this.code = n; return this; }, end() {}, sendStatus(n) { this.code = n; },
+            type() { return this; }, send(body) { this.body = body; } };
+        await handlers['/api/trpg/v1/log']({ method, query: { token }, params: {}, get: k => headers[k] }, result);
+        return result;
+    }
+    const Origin = 'https://bot.example.org';
+    const Authorization = 'Bearer ' + token;
+    assert.equal((await http('OPTIONS', { Origin })).code, 204);
+    assert.equal((await http('GET', { Origin })).code, 401);
+    assert.equal((await http('GET', { Origin: 'https://bad.example', Authorization })).code, 403);
+    const ok = await http('GET', { Origin, Authorization });
+    assert.equal(ok.headers['Access-Control-Allow-Origin'], Origin);
+    assert.match(ok.headers['Cache-Control'], /no-store/);
+    assert.equal(ok.body.version, 1);
+    assert.equal(createShares(database(), { origin: 'http://127.0.0.1' }), null);
+});
+
+test('self-hosted canvas generates only same-origin links and serves the packaged app', async () => {
+    const db = database();
+    const origin = 'https://bot.example.org';
+    const canvas = Buffer.from('<!doctype html>');
+    assert.equal(createShares(db, { origin, canvas: null }), null);
+    const shares = createShares(db, { origin, canvas });
+    const link = await shares.issue({ session: { ...a, _id: 1, logName: '夜' }, records: [] });
+    assert.ok(link.content.includes(origin + '/trpg/#/log/'));
+    const handlers = new Map();
+    registerRoutes({ get: (path, handler) => handlers.set(path, handler), options() {} }, () => shares, { canvas, origin });
+    const response = { set() {}, type(mime) { this.mime = mime; return this; }, send(data) { this.body = data; } };
+    handlers.get('/trpg/')({}, response);
+    assert.equal(response.mime, 'text/html');
+    assert.equal(response.body, canvas);
+    assert.equal(handlers.size, 3);
+    const { readCanvas } = require('../utils/trpgManager/logWeb');
+    const built = readCanvas(origin).toString();
+    assert.match(built, /匯入舊連結/);
+    assert.match(built, /TRPG 神話日誌畫布/);
+    assert.doesNotMatch(built, /<script\s+src=|<link\s+href=/i);
+    for (const script of built.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+        assert.doesNotThrow(() => new vm.Script(script[1]));
+    }
+    assert.equal(readCanvas(''), null);
+    assert.equal(readCanvas('http://bot.example.org'), null);
+});
+
+test('import a previous URL locally without contacting its host', () => {
+    const code = fs.readFileSync(require.resolve('../web/trpg/parser'), 'utf8');
+    const parse = vm.runInNewContext(code + '\nparser.importLegacyLink', { URL, URLSearchParams, atob, TextDecoder });
+    const content = '[23:10] 林夏：\n「有人嗎？」\n第二行 🎲';
+    const encoded = Buffer.from(encodeURIComponent(content)).toString('base64');
+    for (const prefix of ['?', '#/?', '#/log/234?']) {
+        const data = parse(`<https://retired.example/${prefix}data=${encoded}&name=月台>`);
+        assert.equal(data.text, content);
+        assert.equal(data.name, '月台');
+    }
+    assert.throws(() => parse('https://retired.example/#/log/123'), /沒有團錄全文/);
+    assert.throws(() => parse('javascript:alert(1)'), /網址格式/);
+    assert.throws(() => parse('https://retired.example/?data=%%%'), /Base64/);
 });

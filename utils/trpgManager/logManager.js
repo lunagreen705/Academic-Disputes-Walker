@@ -3,13 +3,26 @@ const { PermissionFlagsBits: Flags } = require('discord.js');
 const config = require('../../config');
 const { createLogStore, LogError } = require('./logStore');
 const { createJournal } = require('./logRetry');
-const { exportFile, renderLog, statistics, textFile, matches, partsList } = require('./logOutput');
+const { exportFile, statistics, textFile, matches, partsList } = require('./logOutput');
 
-let store;
+const { createShares, registerRoutes, readCanvas } = require('./logWeb');
+const { attachmentsOf, captureImages, readImages } = require('./logMedia');
+
+let store, shares, loadImages, saveImages, canvas;
+
+function installRoutes(app) {
+    canvas = readCanvas();
+    registerRoutes(app, () => shares, { canvas });
+}
+
 function initialize(collections, options = {}) {
     store?.close();
     store = null;
+    shares = null;
     if (!collections) return;
+    shares = createShares(collections, { canvas, ...options.web });
+    loadImages = row => readImages(collections.trpgLogEntryCollection, row);
+    saveImages = files => captureImages(files, options.request);
     store = createLogStore(collections, { journal: options.journal || createJournal() });
     store.start(options.autoRetry !== false);
 }
@@ -115,7 +128,7 @@ async function handleLogCommand(source, action, logName, legacy = false, options
                 authorize(source, state, action, legacy);
                 if (action === 'config') args.settings = settingsFor(source, options);
                 if (special) args.event = specialEvent(source, action, options);
-                if (!slash && ['get', 'export', 'note', 'notes', 'search'].includes(action)) {
+                if (!slash && ['get', 'revoke', 'export', 'note', 'notes', 'search'].includes(action)) {
                     throw new LogError('請使用 /log 斜線指令私下查閱或匯出。');
                 }
             },
@@ -140,7 +153,26 @@ async function handleLogCommand(source, action, logName, legacy = false, options
         }
         if (action === 'config' || action === 'status') return await respond({ content: status(data) });
         if (action === 'retry') return await respond({ content: `已補寫 ${data.count} 筆。` });
-        if (action === 'get') return await respond(renderLog(data));
+        if (action === 'revoke') {
+            return await respond({ content: `已撤銷「${data.name}」的限時連結。無法撤回已下載的副本與舊版全文連結。` });
+        }
+        if (action === 'get') {
+            if (legacy) return await respond({
+                content: '舊版日誌附完整文字檔，可直接匯入畫布。',
+                ...textFile(data.session.logName, data.session.content || '')
+            });
+            if (shares) {
+                let link;
+                try { link = await shares.issue(data, options.includeOoc); }
+                catch (error) {
+                    if (error instanceof LogError) throw error;
+                    throw new LogError('建立限時連結失敗，請改用 /log export 私下下載日誌。');
+                }
+                return await respond(link);
+            }
+            const archive = await exportFile(data, 'json', loadImages);
+            return await respond({ ...archive, content: '請在獨立畫布匯入附檔。檔案含團錄及已保存的圖片，請妥善保管。也能用 /log export 選 HTML 離線閱讀。' });
+        }
         if (action === 'parts') return await respond(longReply('場次與書籤', partsList(data)));
         if (action === 'stat') return await respond(longReply('檢定統計', statistics(data)));
         if (action === 'notes' || action === 'search') return await respond(longReply('查詢結果', matches(data)));
@@ -160,10 +192,14 @@ async function handleLogCommand(source, action, logName, legacy = false, options
                 return;
             }
         }
+        if (options.format === 'json' && (options.share || legacy || action !== 'export')) {
+            throw new LogError('畫布匯入檔只支援私下匯出單份新版日誌。');
+        }
         let payload;
         try {
-            payload = await exportFile(data, options.format || (action === 'end' ? 'html' : 'docx'));
-        } catch {
+            payload = await exportFile(data, options.format || (action === 'end' ? 'html' : 'docx'), loadImages);
+        } catch (error) {
+            if (error instanceof LogError) throw error;
             throw new LogError((action === 'end' ? '已結束記錄。' : '') + '產生檔案失敗，請用 /log export 改選其他格式。');
         }
         if (legacy || action === 'merge' || (action !== 'end' && !options.share)) return await respond(payload);
@@ -190,7 +226,10 @@ async function record(source, pending) {
     if (!store || !scope.guildId || !scope.channelId || !source.id) return;
     try {
         const info = metadata(source);
-        const result = await store.append(scope, Promise.resolve(pending).then(entry => entry && { ...entry, ...info }));
+        const withAuthor = entry => entry && { ...entry, ...info };
+        const task = typeof pending === 'function' ? async () => withAuthor(await pending()) :
+            Promise.resolve(pending).then(withAuthor);
+        const result = await store.append(scope, task);
         if (result?.first) {
             const content = '⚠️ 日誌暫時無法寫入，已開始排隊。請用 /log status 查看。' +
                 (result.volatile ? '本機無法保存，請勿重啟 Bot。' : '');
@@ -203,11 +242,16 @@ async function record(source, pending) {
 }
 
 function recordMessage(message) {
-    if (message.author.bot || !message.content) return;
-    const text = message.content.trim();
+    if (message.author.bot) return;
+    const files = attachmentsOf(message);
+    const text = (message.content || '').trim();
+    if (!text && !files.length) return;
     const type = /^(\(\([\s\S]*\)\)|（（[\s\S]*））)$/.test(text) ? 'ooc' :
         /^「[\s\S]+」$/.test(text) ? 'dialogue' : /^\*[^*][\s\S]*\*$/.test(text) ? 'action' : 'message';
-    return record(message, { type, text: message.content });
+    const entry = { type, text: message.content || '' };
+    if (!files.length) return record(message, entry);
+    const capture = saveImages;
+    return record(message, async () => ({ ...entry, ...await capture(files) }));
 }
 
-module.exports = { initialize, handleLogCommand, channelRule, recordMessage, recordRoll: record };
+module.exports = { initialize, installRoutes, handleLogCommand, channelRule, recordMessage, recordRoll: record };
