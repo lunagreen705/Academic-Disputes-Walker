@@ -1,6 +1,6 @@
 'use strict';
 
-const { CardError, normalize, label, generate, edit, adjust, setSkill, sanity } = require('./investigator');
+const { CardError, normalize, label, generate, edit, adjust, setSkill, sanity, train, targetFor } = require('./investigator');
 
 // One versioned roster per player and guild. Channel bindings store IDs, so a
 // rename works across channels and an unrelated card can never inherit a binding.
@@ -53,6 +53,10 @@ function roster(collection, { guildId, channelId, user }) {
         const data = await read();
         if (action === 'list') return { cards: data.cards, activeId: activeId(data) };
         if (action === 'show') return select(data, input.name);
+        if (action === 'inspect') {
+            const selected = select(data);
+            return { name: selected.name, skill: input.skill, value: targetFor(selected, input.skill) };
+        }
         if (action === 'sc' && !eventId) throw new CardError('缺少檢定編號。');
         if (eventId && data.recent.includes(eventId)) throw new CardError('此操作已處理過，沒有重複變更。');
         let card;
@@ -60,7 +64,7 @@ function roster(collection, { guildId, channelId, user }) {
             if (data.cards.length >= 20) throw new CardError('每位玩家在此伺服器最多可有 20 張卡。');
             const name = label(input.name);
             unique(data, name);
-            card = generate(name, input);
+            card = generate(name, { ...input, upgrade: true });
             data.cards.push(card);
         } else {
             const named = action === 'use' || action === 'delete';
@@ -89,6 +93,9 @@ function roster(collection, { guildId, channelId, user }) {
                 break;
             case 'adjust':
                 adjust(card, input.stat, input.change);
+                break;
+            case 'train':
+                train(card, input);
                 break;
             case 'skill':
                 setSkill(card, input.skill, input.value);

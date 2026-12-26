@@ -264,6 +264,7 @@ function bot(options = {}) {
     for (const name of ['log', 'r', 'rd', 'ra', 'pc', 'sc', 'npc', 'narrate']) {
         commands[name] = load('commands/trpg/' + name, {
             '../../utils/trpgManager/logManager': manager, '../../utils/trpgManager/cocManager/dice.js': dice,
+            '../../utils/trpgManager/coc/rules': require('../utils/trpgManager/coc/rules'),
             '../../utils/trpgManager/investigator': investigator, '../../utils/trpgManager/investigatorStore': playerStore,
             '../../utils/trpgManager/cocManager/dice': dice
         });
@@ -464,9 +465,11 @@ test('pc management is private, skill checks use the active sheet, explicit zero
     await slash('ra', { skill: '偵查', target: 0 });
     await slash('pc', { action: 'forget', skill: '偵查' });
     await slash('ra', { skill: '偵查' });
+    assert.match(replies.at(-1).embeds[0].description, /目標數值：\*\*25/);
+    await slash('ra', { skill: '未設定的自訂技能' });
     assert.match(replies.at(-1).content, /查無/);
     const rows = db.trpgLogEntryCollection.rows;
-    assert.deepEqual(rows.map(row => row.target), [60, 36, 0]);
+    assert.deepEqual(rows.map(row => row.target), [60, 36, 0, 25]);
     assert.equal(rows[0].cardName, '陳醫師');
     assert.equal(rows[2].cardName, undefined);
     assert.equal(rows[0].stats, undefined);
@@ -1053,4 +1056,33 @@ test('import a previous URL locally without contacting its host', () => {
     assert.throws(() => parse('https://retired.example/#/log/123'), /沒有團錄全文/);
     assert.throws(() => parse('javascript:alert(1)'), /網址格式/);
     assert.throws(() => parse('https://retired.example/?data=%%%'), /Base64/);
+});
+
+test('new cards use the template and share paid skill totals with private inspection and /ra', async () => {
+    const { slash, replies, db, commands, errors } = bot();
+    let choices;
+    await commands.pc.autocomplete({
+        options: { getFocused: () => ({ name: 'occupation', value: '私家偵探' }) },
+        respond: list => { choices = list; }
+    });
+    assert.equal(choices.map(x => x.value).join(','), '#91,#219');
+    await slash('pc', {action:'new',name:'醫師',occupation:'#223',edu:50,int:50,pow:65,dex:80,con:50,siz:80,str:50});
+    const view = replies.at(-1).embeds[0];
+    assert.match(view.description, /醫生.*#223/);
+    assert.match(view.description, /職業點 200\/200/);
+    assert.match(view.description, /移動 8.*體格 1.*DB \+1D4.*重傷 7/);
+    await slash('pc', {action:'train',skill:'偵查',career:30,interest:15,growth:5});
+    assert.match(replies.at(-1).embeds[0].description, /職業點 170\/200.*興趣點 85\/100/);
+    const rev = db.cocCharacterCollection.rows[0].revision;
+    await slash('pc', {action:'inspect',skill:'偵察'});
+    assert.match(replies.at(-1).content, /普通 75.*困難 37.*極限 15/);
+    assert.equal(db.cocCharacterCollection.rows[0].revision,rev);
+    await slash('ra',{skill:'偵察'});
+    assert.match(replies.at(-1).embeds[0].description,/目標數值：\*\*75/);
+    await slash('pc', {action:'skill',skill:'克蘇魯神話',value:50});
+    assert.match(replies.at(-1).embeds[0].description,/SAN 49\/49/);
+    await slash('sc',{success:'2',failure:'2'});
+    await slash('pc',{action:'show'});
+    assert.match(replies.at(-1).embeds[0].description,/SAN 47\/49/);
+    assert.deepEqual(errors,[]);
 });
