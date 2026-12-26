@@ -203,7 +203,8 @@ function bot() {
     const dice = load('utils/trpgManager/cocManager/dice', {
         '../../../config.js': {}, '../logManager': manager,
         '../roll': { ...roll, rollSingle: n => roll.rollSingle(n, () => 0.41),
-            evaluate: text => roll.evaluate(text, () => 0.42) }
+            percentile: modifier => roll.percentile(modifier, () => 0.41),
+            rollExpression: text => roll.rollExpression(text, () => 0.42) }
     });
     const commands = {};
     for (const name of ['log', 'r', 'rd', 'ra']) {
@@ -311,4 +312,36 @@ test('database failures never cause a reroll or extra reply, and failed Discord 
     assert.equal(replies.length, 2);
     await slash('log', { action: 'list' });
     assert.match(replies.at(-1).content, /資料庫尚未連線/);
+});
+
+test('hidden rolls are private, absent from transcripts and excluded from statistics', async () => {
+    const { db, slash, message, replies, sent } = bot();
+    await message('log new 私骰');
+    for (const [name, opts] of [['r', { expression: '2#4d6k3' }], ['rd', { num: '20' }],
+        ['ra', { skill: '潛行', target: 50, bonus: -2 }]]) {
+        await slash(name, { ...opts, hidden: true });
+        assert.equal(replies.at(-1).ephemeral, true);
+        assert.match(replies.at(-1).embeds[0].title, /🔒/);
+    }
+    assert.equal(sent.length, 1);
+    assert.equal(db.trpgLogEntryCollection.rows.length, 0);
+    await slash('log', { action: 'stat' });
+    assert.match(replies.at(-1).content, /共 0 次/);
+});
+
+test('public rolls save reason, repeated results and selected rule without duplicating checks', async () => {
+    const { db, slash, message, replies } = bot();
+    await message('log new 複合骰');
+    await slash('r', { expression: '2#4d6kh3', reason: '建立能力值' });
+    await slash('ra', { skill: '偵查', target: 50, bonus: 2, rule: 'threshold' });
+    const [roll, check] = db.trpgLogEntryCollection.rows;
+    assert.equal(roll.results.length, 2);
+    assert.match(roll.text, /建立能力值/);
+    assert.equal(check.rule, 'threshold');
+    assert.equal(check.candidates.length, 3);
+    await slash('log', { action: 'stat' });
+    assert.match(replies.at(-1).content, /共 1 次/);
+    await slash('r', { expression: '10#50d1000k50', reason: '長'.repeat(100) });
+    assert.ok(replies.at(-1).embeds[0].description.length <= 4096);
+    assert.equal(db.trpgLogEntryCollection.rows[2].results.length, 10);
 });

@@ -1,6 +1,6 @@
 //commands/trpg/ra.js
 const { ApplicationCommandOptionType } = require('discord.js');
-const { rollAbilityRa } = require('../../utils/trpgManager/cocManager/dice.js'); 
+const { rollAbilityRa, checkOptions } = require('../../utils/trpgManager/cocManager/dice.js');
 
 module.exports = {
     name: "ra",
@@ -22,7 +22,8 @@ module.exports = {
             min_value: 0,
             max_value: 100,
             required: true,
-        }
+        },
+        ...checkOptions
     ],
 
     run: async (client, interaction, lang) => {
