@@ -125,7 +125,7 @@ client.once("clientReady", async () => {
         // =========================================================
         try {
             const collections = getCollections(); // 獲取所有資料庫集合
-            logModule.initialize(collections);    // 將集合傳入日誌模組進行初始化
+            logModule.initialize(collections, { discord: client });    // 將集合傳入日誌模組進行初始化
         } catch (error) {
             console.error(`${colors.red}[ ERROR ] 初始化日誌模組失敗: ${error.message}${colors.reset}`);
             logModule.initialize(null); // 即使失敗也初始化，使其進入安全的僅記憶體模式

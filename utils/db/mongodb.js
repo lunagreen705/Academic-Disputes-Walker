@@ -21,6 +21,7 @@ let tgSubscribersCollection;
 // --- TRPG CoC 跑團相關變數 ---
 let trpgDb;
 let cocCharacterCollection;
+let cocWebSessionCollection;
 let trpgSessionLogCollection;
 let trpgLogStateCollection;
 let trpgLogEntryCollection;
@@ -59,6 +60,7 @@ async function connectToDatabase() {
         // --- 初始化 TRPG CoC 跑團相關資料庫和集合 ---
         trpgDb = client.db("TRPG-CoC-Records");
         cocCharacterCollection = trpgDb.collection("CoCCharacters");
+        cocWebSessionCollection = trpgDb.collection("CoCWebSessions");
         trpgSessionLogCollection = trpgDb.collection("TRPGSessions");
         trpgLogStateCollection = trpgDb.collection("TRPGLogStates");
         trpgLogEntryCollection = trpgDb.collection("TRPGLogEntries");
@@ -105,6 +107,7 @@ function getCollections() {
 
         // 匯出 TRPG 相關集合
         cocCharacterCollection,
+        cocWebSessionCollection,
         trpgSessionLogCollection,
         trpgLogStateCollection,
         trpgLogEntryCollection,

@@ -5,12 +5,14 @@ const { createLogStore, LogError } = require('./logStore');
 const { createJournal } = require('./logRetry');
 const { exportFile, statistics, textFile, matches, partsList } = require('./logOutput');
 
-const { createShares, registerRoutes, readCanvas } = require('./logWeb');
+const { createShares, registerRoutes, registerEditor, createCharacterAuth, readCanvas } = require('./logWeb');
 const { attachmentsOf, captureImages, readImages } = require('./logMedia');
 
-let store, shares, loadImages, saveImages, canvas;
+let store, shares, loadImages, saveImages, canvas, editorURL, characterAuth, characterDB, authOptions;
 
 function installRoutes(app) {
+    editorURL = registerEditor(app, undefined, () => characterAuth);
+    characterAuth = createCharacterAuth(characterDB, editorURL, authOptions);
     canvas = readCanvas();
     registerRoutes(app, () => shares, { canvas });
 }
@@ -19,6 +21,9 @@ function initialize(collections, options = {}) {
     store?.close();
     store = null;
     shares = null;
+    characterDB = collections;
+    authOptions = { discord: options.discord };
+    characterAuth = createCharacterAuth(collections, editorURL, authOptions);
     if (!collections) return;
     shares = createShares(collections, { canvas, ...options.web });
     loadImages = row => readImages(collections.trpgLogEntryCollection, row);
@@ -254,4 +259,4 @@ function recordMessage(message) {
     return record(message, async () => ({ ...entry, ...await capture(files) }));
 }
 
-module.exports = { initialize, installRoutes, handleLogCommand, channelRule, recordMessage, recordRoll: record };
+module.exports = { initialize, installRoutes, getEditorURL: () => editorURL, getEditorAuth: () => characterAuth, handleLogCommand, channelRule, recordMessage, recordRoll: record };

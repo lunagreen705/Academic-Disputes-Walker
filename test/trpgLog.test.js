@@ -10,77 +10,7 @@ const roll = require('../utils/trpgManager/roll');
 const investigator = require('../utils/trpgManager/investigator');
 const { roster } = require('../utils/trpgManager/investigatorStore');
 
-// Model the MongoDB calls used by the store. Reads return independent copies.
-class Collection {
-    rows = [];
-    next = 0;
-    async createIndex(keys, options) { this.index = { keys, options }; }
-    matches(row, query) {
-        return Object.entries(query).every(([key, value]) => {
-            if (key === 'images.id') return !!row.images?.some(image => image.id === value);
-            const field = key.split('.').reduce((object, name) => object?.[name], row);
-            if (value?.$exists != null) return (field !== undefined) === value.$exists;
-            if (value?.$lte != null) return field <= value.$lte;
-            if (value?.$nin) return !value.$nin.includes(field);
-            return value?.$ne != null ? field !== value.$ne : field === value;
-        });
-    }
-    find(query) {
-        const rows = structuredClone(this.rows.filter(row => this.matches(row, query)));
-        return {
-            sort(spec) {
-                const [key, dir] = Object.entries(spec)[0];
-                rows.sort((a, b) => dir * (a[key] - b[key]));
-                return this;
-            },
-            async toArray() { return rows; },
-            async *[Symbol.asyncIterator]() { yield* rows; }
-        };
-    }
-    async findOne(query) {
-        return structuredClone(this.rows.find(row => this.matches(row, query)) || null);
-    }
-    async replaceOne(query, replacement) {
-        const i = this.rows.findIndex(row => this.matches(row, query));
-        if (i < 0) return { matchedCount: 0 };
-        this.rows[i] = structuredClone(replacement);
-        return { matchedCount: 1 };
-    }
-    async insertOne(doc) {
-        if (doc._id != null) {
-            if (this.rows.some(row => row._id === doc._id)) throw Object.assign(new Error('duplicate'), { code: 11000 });
-            this.rows.push(structuredClone(doc));
-            return { insertedId: doc._id };
-        }
-        if (this.index?.options?.unique && doc.channelId && this.rows.some(row =>
-            Object.keys(this.index.keys).every(key => row[key] === doc[key]))) {
-            throw Object.assign(new Error('duplicate'), { code: 11000 });
-        }
-        const insertedId = ++this.next;
-        this.rows.push({ ...doc, _id: insertedId });
-        return { insertedId };
-    }
-    async updateOne(query, change, options = {}) {
-        let row = this.rows.find(item => this.matches(item, query));
-        if (!row && options.upsert) {
-            row = { ...query, ...change.$setOnInsert };
-            this.rows.push(row);
-        }
-        if (!row) return { matchedCount: 0 };
-        Object.assign(row, change.$set);
-        for (const key in change.$unset) delete row[key];
-        for (const key in change.$inc) row[key] = (row[key] ?? 0) + change.$inc[key];
-        return { matchedCount: 1 };
-    }
-    async findOneAndUpdate(query, change, options) {
-        assert.equal(options.returnDocument, 'after');
-        assert.equal(options.includeResultMetadata, false);
-        await this.updateOne(query, change, options);
-        return this.findOne(query);
-    }
-    async deleteMany(query) { this.rows = this.rows.filter(row => !this.matches(row, query)); }
-    async deleteOne(query) { return this.deleteMany(query); }
-}
+const { Collection } = require('./helpers/trpgCollection');
 
 function database() {
     return {
@@ -264,6 +194,7 @@ function bot(options = {}) {
     for (const name of ['log', 'r', 'rd', 'ra', 'pc', 'sc', 'npc', 'narrate']) {
         commands[name] = load('commands/trpg/' + name, {
             '../../utils/trpgManager/logManager': manager, '../../utils/trpgManager/cocManager/dice.js': dice,
+            '../../utils/trpgManager/coc/rules': require('../utils/trpgManager/coc/rules'),
             '../../utils/trpgManager/investigator': investigator, '../../utils/trpgManager/investigatorStore': playerStore,
             '../../utils/trpgManager/cocManager/dice': dice
         });
@@ -464,9 +395,11 @@ test('pc management is private, skill checks use the active sheet, explicit zero
     await slash('ra', { skill: '偵查', target: 0 });
     await slash('pc', { action: 'forget', skill: '偵查' });
     await slash('ra', { skill: '偵查' });
+    assert.match(replies.at(-1).embeds[0].description, /目標數值：\*\*25/);
+    await slash('ra', { skill: '未設定的自訂技能' });
     assert.match(replies.at(-1).content, /查無/);
     const rows = db.trpgLogEntryCollection.rows;
-    assert.deepEqual(rows.map(row => row.target), [60, 36, 0]);
+    assert.deepEqual(rows.map(row => row.target), [60, 36, 0, 25]);
     assert.equal(rows[0].cardName, '陳醫師');
     assert.equal(rows[2].cardName, undefined);
     assert.equal(rows[0].stats, undefined);
@@ -1053,4 +986,84 @@ test('import a previous URL locally without contacting its host', () => {
     assert.throws(() => parse('https://retired.example/#/log/123'), /沒有團錄全文/);
     assert.throws(() => parse('javascript:alert(1)'), /網址格式/);
     assert.throws(() => parse('https://retired.example/?data=%%%'), /Base64/);
+});
+
+test('new cards use the template and share paid skill totals with private inspection and /ra', async () => {
+    const { slash, replies, db, commands, errors } = bot();
+    let choices;
+    await commands.pc.autocomplete({
+        options: { getFocused: () => ({ name: 'occupation', value: '私家偵探' }) },
+        respond: list => { choices = list; }
+    });
+    assert.equal(choices.map(x => x.value).join(','), '#91,#219');
+    await slash('pc', {action:'new',name:'醫師',occupation:'#223',edu:50,int:50,pow:65,dex:80,con:50,siz:80,str:50});
+    const view = replies.at(-1).embeds[0];
+    assert.match(view.description, /醫生.*#223/);
+    assert.match(view.description, /職業點 200\/200/);
+    assert.match(view.description, /移動 8.*體格 1.*DB \+1D4.*重傷 7/);
+    await slash('pc', {action:'train',skill:'偵查',career:30,interest:15,growth:5});
+    assert.match(replies.at(-1).embeds[0].description, /職業點 170\/200.*興趣點 85\/100/);
+    const rev = db.cocCharacterCollection.rows[0].revision;
+    await slash('pc', {action:'inspect',skill:'偵察'});
+    assert.match(replies.at(-1).content, /普通 75.*困難 37.*極限 15/);
+    assert.equal(db.cocCharacterCollection.rows[0].revision,rev);
+    await slash('ra',{skill:'偵察'});
+    assert.match(replies.at(-1).embeds[0].description,/目標數值：\*\*75/);
+    await slash('pc', {action:'skill',skill:'克蘇魯神話',value:50});
+    assert.match(replies.at(-1).embeds[0].description,/SAN 49\/49/);
+    await slash('sc',{success:'2',failure:'2'});
+    await slash('pc',{action:'show'});
+    assert.match(replies.at(-1).embeds[0].description,/SAN 47\/49/);
+    assert.deepEqual(errors,[]);
+});
+
+test('pc editor privately points to the mounted static page without reading or writing a roster', async () => {
+    const { slash, replies, manager, db } = bot();
+    await slash('pc', { action:'editor' });
+    assert.match(replies.at(-1).content, /尚未啟用/);
+    const get = new Map();
+    const origin = process.env.TRPG_PUBLIC_BASE_URL;
+    try {
+        process.env.TRPG_PUBLIC_BASE_URL='https://bot.example.org';
+        manager.installRoutes({ get:(path,cb)=>get.set(path,cb), options() {} });
+    } finally {
+        if (origin == null) delete process.env.TRPG_PUBLIC_BASE_URL;
+        else process.env.TRPG_PUBLIC_BASE_URL=origin;
+    }
+    await slash('pc', { action:'editor' });
+    assert.ok(replies.at(-1).content.includes('<https://bot.example.org/trpg/character/>'));
+    assert.equal(db.cocCharacterCollection.rows.length,0);
+    const res = { set(data) { this.headers=data; }, type(mime){ this.mime=mime; return this; }, send(page){ this.body=page; } };
+    get.get('/trpg/character/')({},res);
+    assert.equal(res.mime,'text/html');
+    assert.match(res.body, /建立調查員/);
+    assert.match(res.body, /connect-src 'none'/);
+    assert(!res.body.includes('id="logName"'));
+    assert(get.has('/trpg/'));
+    assert.equal(require('../utils/trpgManager/logWeb').registerEditor({},'http://example.org'),null);
+});
+
+test('pc editor and logout issue and revoke a private invitation with a mounted server', async () => {
+    const { db, manager, slash, replies } = bot();
+    db.cocWebSessionCollection = new Collection();
+    const saved = { TRPG_PUBLIC_BASE_URL:process.env.TRPG_PUBLIC_BASE_URL,
+        TRPG_DISCORD_CLIENT_ID:process.env.TRPG_DISCORD_CLIENT_ID };
+    try {
+        process.env.TRPG_PUBLIC_BASE_URL='https://bot.example.org';
+        delete process.env.TRPG_DISCORD_CLIENT_ID;
+        manager.installRoutes(require('express')());
+        manager.initialize(db, { journal:createJournal(null), autoRetry:false });
+        await slash('pc',{action:'editor'});
+        assert.match(replies.at(-1).content, /#pair=[\w-]{43}>/);
+        assert.match(replies.at(-1).content, /\|\|\d{8}\|\|/);
+        assert.equal(db.cocWebSessionCollection.rows.length,1);
+        await slash('pc',{action:'logout'});
+        assert.match(replies.at(-1).content,/已撤銷/);
+        assert.equal(db.cocWebSessionCollection.rows.length,0);
+    } finally {
+        for (const [key,old] of Object.entries(saved)) {
+            if (old == null) delete process.env[key];
+            else process.env[key]=old;
+        }
+    }
 });

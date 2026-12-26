@@ -98,6 +98,29 @@ function createShares(collections, { origin = process.env.TRPG_PUBLIC_BASE_URL, 
     return { issue, resolve };
 }
 
+// Serve the same editor shell to everyone. Private data is only returned through authenticated calls.
+const { createCharacterAuth } = require('./characterAuth');
+function registerEditor(app, origin = process.env.TRPG_PUBLIC_BASE_URL, current) {
+    const base = httpsOrigin(origin);
+    if (!base) return null;
+    const path = '/trpg/character/';
+    let page;
+    try {
+        const online = typeof current === 'function' && typeof app.post === 'function';
+        page = require('../../web/trpg/character/build').build({}, { online });
+        if (online) require('./characterRoutes').registerCharacterRoutes(app,base,current);
+    } catch (error) {
+        console.warn('[TRPG] 調查員手冊載入失敗。', error.code || error.name);
+        return null;
+    }
+    app.get(path, (_req, res) => {
+        res.set({ 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "frame-ancestors 'none'" });
+        return res.type('text/html').send(page);
+    });
+    return base + path;
+}
+
 function registerRoutes(app, current, { canvas, origin = process.env.TRPG_PUBLIC_BASE_URL } = {}) {
     const allowedOrigin = httpsOrigin(origin);
     if (!allowedOrigin || !canvas) return;
@@ -129,4 +152,4 @@ function registerRoutes(app, current, { canvas, origin = process.env.TRPG_PUBLIC
     }
 }
 
-module.exports = { createShares, registerRoutes, readCanvas, documentFor };
+module.exports = { createCharacterAuth, registerEditor, createShares, registerRoutes, readCanvas, documentFor };
