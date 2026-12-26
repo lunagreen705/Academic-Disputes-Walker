@@ -98,14 +98,17 @@ function createShares(collections, { origin = process.env.TRPG_PUBLIC_BASE_URL, 
     return { issue, resolve };
 }
 
-// Static editor only. Do not attach session, card or Discord account data.
-function registerEditor(app, origin = process.env.TRPG_PUBLIC_BASE_URL) {
+// Serve the same editor shell to everyone. Private data is only returned through authenticated calls.
+const { createCharacterAuth } = require('./characterAuth');
+function registerEditor(app, origin = process.env.TRPG_PUBLIC_BASE_URL, current) {
     const base = httpsOrigin(origin);
     if (!base) return null;
     const path = '/trpg/character/';
     let page;
     try {
-        page = require('../../web/trpg/character/build').build();
+        const online = typeof current === 'function' && typeof app.post === 'function';
+        page = require('../../web/trpg/character/build').build({}, { online });
+        if (online) require('./characterRoutes').registerCharacterRoutes(app,base,current);
     } catch (error) {
         console.warn('[TRPG] 調查員手冊載入失敗。', error.code || error.name);
         return null;
@@ -149,4 +152,4 @@ function registerRoutes(app, current, { canvas, origin = process.env.TRPG_PUBLIC
     }
 }
 
-module.exports = { registerEditor, createShares, registerRoutes, readCanvas, documentFor };
+module.exports = { createCharacterAuth, registerEditor, createShares, registerRoutes, readCanvas, documentFor };

@@ -71,7 +71,7 @@ $('forward').onclick=()=>{
             const ready=structuredClone(draft.complete);
             for(const name of draft.gear)Bag.add(ready,'item',null,{name});
             file.input(file.output(ready));
-            const commit=()=>{activate(ready,true);message('已完成創角。離開前請存檔或保存到本機角色。');};
+            const commit=()=>{activate(ready,true);message(networkMode==='live'?'已完成創角。可上傳新角色，或另存本機備份。':'已完成創角。離開前請存檔或保存到本機角色。');};
             if(!draft.fresh&&dirty)modal('切換到新角色？','<p>目前角色有未存檔的變更，切換後會失去這些變更。</p>',commit,'確認切換');
             else commit();
             return;

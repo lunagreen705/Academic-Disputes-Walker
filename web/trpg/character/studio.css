@@ -161,3 +161,49 @@ body{overflow-wrap:anywhere}
  .allocation .sticky{margin-bottom:-6px!important}
  .line input,.line select{font-size:16px}
 }
+#cloudStatus{background:#e5eee5;color:#153c39;border-bottom:1px solid #c3d3bf}
+#cloudStatus>div{padding:9px 0;gap:8px}
+#cloudStatus button{min-height:34px;padding:5px 11px}
+#cloudLabel{font-size:14px}
+#cloudStatus[data-color=alert]{background:#fff1dc;color:#95442c}
+#cloudButton,#cloudStart,.banner #cloudStart{color:#ffde9c;border-color:#eaca9188}
+.cloudCard{padding:16px;border-radius:10px;background:var(--pine);color:var(--white);margin-bottom:14px}
+.cloudCard .tag{color:#f5db9c;background:#ffffff15}
+.cloudCard small{color:#deece4}
+.cloudCard button{background:transparent;color:var(--white);border-color:#86a69f}
+.cloudCard button:not(:disabled):hover{background:#ffffff22}
+.cloudRow{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.cloudRow .actions{margin-top:8px}
+.cloudRow b{font-size:17px}
+.cloudRow .tag{margin-left:6px}
+#pairCode{font:600 25px Georgia;letter-spacing:5px;text-align:center}
+#cloudHelp{border-bottom:1px solid var(--line);margin-bottom:16px;padding-bottom:14px}
+.smallcopy{font-size:14px;line-height:1.65}
+.compareOptions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.compareOptions label{padding:9px 11px;border:1px solid var(--line);border-radius:8px}
+.compareOptions label:has(input:checked){border-color:var(--pine2);background:#edf4ea}
+.compareOptions input{vertical-align:middle;margin:0 5px 0 0;width:17px;min-height:18px;display:inline}
+.compareOptions small{display:block;max-height:110px;overflow:auto;white-space:pre-wrap}
+@media(max-width:740px){
+ .banner .bar,.bar{justify-content:center}
+ .banner .actions,.bar .actions{justify-content:center}
+ .banner .brand{margin-right:auto}
+ #cloudStatus>div{justify-content:center}
+ #cloudLabel{text-align:center}
+ .banner .actions button,header .bar button{min-height:37px}
+}
+.creating>#cloudStatus{display:none}
+.cloudCard,#cloudLabel{overflow-wrap:anywhere}
+.compareOptions img,.cloudRow .avatarDiff{display:block;max-width:86px;max-height:96px;object-fit:contain;margin:4px auto}
+.compareOptions{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cloudRow .details{white-space:pre-wrap;max-height:132px;overflow:auto}
+@media(max-width:500px){
+ header .bar .actions:has(#cloudButton:not([hidden])){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:6px}
+ header .bar .actions button{padding:5px 2px}
+ .meter{padding:9px 8px}
+ .meter .row:last-child{display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:3px}
+ .meter .row:last-child button{padding:4px 1px;min-width:0}
+ .meter .row:first-child{flex-wrap:nowrap;gap:2px}
+ .meter strong{font-size:12px}.meter b{font-size:18px}.meter i{font-size:11px}
+ .meter .row:first-child>span{white-space:nowrap}
+}

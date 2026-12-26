@@ -103,6 +103,10 @@ function edit(card, input) {
         }
     }
     applyEdit(next, input);
+    if (next.jobId !== card.jobId) {
+        delete next.training;
+        delete card.training;
+    }
     if (!next.jobId) delete card.jobId;
     Object.assign(card, next);
 }
@@ -115,6 +119,8 @@ function applyEdit(card, input) {
     }
     if (input.penalty != null) {
         if (!enhanced(card)) throw new CardError('請先用 /pc set upgrade:true 啟用新版規則。');
+        const worn = card.inventory?.find(it => it.type === 'armor' && it.active);
+        if (worn && worn.penalty !== input.penalty) throw new CardError('目前穿戴防具，請先在手冊卸下並同步再調整移動減值。');
         card.penalty = number(input.penalty, 0, 9);
     }
     for (const key of Object.keys(attributes)) {

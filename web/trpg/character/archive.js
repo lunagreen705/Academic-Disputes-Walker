@@ -3,6 +3,7 @@
 let slotId=null;
 const vaultKey='coc.notebook.v2.';
 function activate(next,modified=false,id=null){
+    resetLink();
     card=next;undo=[];historyRows=[];dirty=modified;paid=false;slotId=id;
     $('search').value='';$('paid').textContent='只看已設定';$('paid').setAttribute('aria-pressed','false');
     leaveStudio();

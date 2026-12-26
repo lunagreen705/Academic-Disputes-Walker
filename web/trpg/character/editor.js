@@ -14,6 +14,7 @@ const match = (a,b) => String(a).normalize('NFKC').toLowerCase().includes(String
 const base = {str:50,dex:80,pow:50,con:50,app:50,edu:50,siz:80,int:50,luck:50,upgrade:true};
 let card = I.generate('未命名調查員', base), active='home', historyRows=[], undo=[], paid=false, dirty=false;
 let callback=null, timer;
+let resetLink=()=>{}, refreshLink=()=>{};
 function message(text) {
     clearTimeout(timer);
     $('feedback').textContent=text;
@@ -143,7 +144,7 @@ function render(){
     const quick=[...new Set([...favorites,'偵查','聆聽','閃避',...card.skills.map(s=>s.name).filter(n=>n!=='信用評級'),'圖書館使用','急救','心理學'])].slice(0,8);
     $('quick').innerHTML=quick.map(n=>button('roll',n,n+' '+I.targetFor(card,n),'act')).join('');
     $('budget').innerHTML=$('spend').innerHTML=spent();
-    log();drawStory();drawBag();
+    log();drawStory();drawBag();refreshLink();
     if(active==='skills')skillList();
     if(active==='files')commands();
 }
