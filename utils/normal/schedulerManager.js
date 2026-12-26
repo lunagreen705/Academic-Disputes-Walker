@@ -318,12 +318,9 @@ async function addOrUpdateTask(client, taskActionFunctions, newTaskConfig) {
     );
 
     if (existingTaskIndex > -1) {
-        // 更新現有任務，保留 executedCount 如果沒有明確指定
-        personalTasksConfig[existingTaskIndex] = { 
-            ...personalTasksConfig[existingTaskIndex], 
-            ...newTaskConfig 
-        };
-    } else {
+        // 編輯與切換都傳入完整任務。合併舊欄位會讓循環提醒保留單次上限。
+        personalTasksConfig[existingTaskIndex] = { ...newTaskConfig };
+    } else {
         // 新增任務時，如果設定了 occurrence_count，則初始化 executedCount
         if (typeof newTaskConfig.occurrence_count === 'number' && newTaskConfig.occurrence_count > 0) {
             newTaskConfig.executedCount = 0; 

@@ -1,7 +1,19 @@
-const inventory = require('../utils/entertainment/inventoryManager');
-const decks = require('../utils/entertainment/deckManager');
+const morning = require('../utils/entertainment/morningRewards');
 const affectionManager = require('../utils/entertainment/affectionManager'); 
 const { EmbedBuilder } = require('discord.js'); 
+
+function rewardMessage({ items, retry, busy, confirmed }) {
+  if (busy) return '正在確認道具入帳，請稍後查看 /背包 物品。';
+  const lines = [];
+  if (items.length) {
+    const last = items[items.length - 1];
+    if (items.length > 1) lines.push(`共補發 ${items.length} 件，可在 /背包 物品 查看。`);
+    lines.push(`【${last.rarity}】${last.name}，已存入背包。`);
+  }
+  if (confirmed && !items.length) lines.push('已確認先前的獎勵已結算，不會重複發放。');
+  if (retry) lines.push(`${retry}已保留待發紀錄，系統會自動重試，也可以再說「早上好基地」。`);
+  return lines.join('\n');
+}
 
 module.exports = {
   name: 'messageCreate', // Discord 事件：使用者發送訊息
@@ -15,12 +27,20 @@ module.exports = {
     if (!content.includes('早上好基地')) return;
 
     // 取得當天使用者的問候次數（會遞增但只給一次好感）
-    const greetCount = affectionManager.getGreetCount(userId);
+    const day = affectionManager.getTodayDateStr();
+    const greetCount = affectionManager.getGreetCount(userId, day);
 
     // 🌅 第一次問候處理邏輯
     if (greetCount === 0) {
-      // 增加好感度 +1，回傳新好感值與是否揭露秘密
-      const result = affectionManager.addAffection(userId, 1);
+      let taskCompletion;
+      try {
+        taskCompletion = morning.reserve(userId, message.id, day);
+      } catch (error) {
+        console.error('[ MORNING ] 無法保存待發紀錄', error.message);
+        await message.reply('未能保存獎勵，尚未計入簽到。請稍後再說「早上好基地」。');
+        return;
+      }
+      const result = affectionManager.addAffection(userId, 1, day);
 
       // 若今天已經問候過，回傳 false（理論上不會觸發，保險用）
       if (result === false) {
@@ -32,8 +52,6 @@ module.exports = {
       const level = affectionManager.getAffectionLevel(result.newAffection);
       const baseResponse = affectionManager.getRandomResponse(level === 11 ? 11 : level);
 
-      // 📈 隨機產生「任務完成度」(0 ~ 100)，對應評價
-      const taskCompletion = Math.floor(Math.random() * 101);
       const san = Math.max(0, 70 - result.newAffection); // SAN 值：好感越高，理智越穩
 
       // 根據完成度決定評級與語句
@@ -73,15 +91,10 @@ module.exports = {
         )
         .setFooter({ text: '由基地生成' });
 
-      try {
-        const item = await inventory.morningDrop(userId, message.id, result.greetDate, taskCompletion, decks.drawFromDeck);
-        if (item) {
-          taskEmbed.addFields({ name: '📦 本次任務意外收穫', value: `【${item.rarity}】${item.name}，已存入背包。` });
-        }
-      } catch (error) {
-        console.error('[ MORNING ] 道具結算失敗', error.message);
-        taskEmbed.addFields({ name: '📦 簽到成功', value: error instanceof inventory.InventoryError
-          ? error.message : '道具入帳狀態未確認，請查看 /背包 物品。' });
+      const rewards = await morning.deliver(userId);
+      const summary = rewardMessage(rewards);
+      if (summary) {
+        taskEmbed.addFields({ name: rewards.retry ? '📦 簽到成功・待補發' : '📦 本次任務意外收穫', value: summary });
       }
 
       // 傳送回覆與嵌入
@@ -146,7 +159,8 @@ module.exports = {
     const replyMessage = replies[Math.floor(Math.random() * replies.length)];
 
     // 更新 greetCount，但不加好感度
-    affectionManager.addAffection(userId, 0);
-    await message.reply(replyMessage);
+    affectionManager.addAffection(userId, 0, day);
+    const summary = rewardMessage(await morning.deliver(userId));
+    await message.reply(summary || replyMessage);
   }
 };

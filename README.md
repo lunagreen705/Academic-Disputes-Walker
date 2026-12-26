@@ -89,6 +89,14 @@ npm start
 
 各功能需相應的外部服務、授權及正確設定；目前文件描述程式碼中的功能模組，並不保證所有功能皆已完成部署或通過端對端測試。
 
+### 排程與簽到補發
+
+- 未設定 `TG_TOKEN` 時，Discord 排程仍可運作。用 `/task edit` 編輯提醒時，時間留空可保留原排程。
+- 「早上好基地」首次簽到會先保存待發紀錄。背包已滿時請先清出空間，再次問候就會重試。機器人啟動時也會檢查待發紀錄，之後每輪結束五分鐘再檢查一次。
+- 待發紀錄預設寫入 `data/entertainment/affection/morning-pending.json`。這個檔案含有使用者編號，已排除在 Git 和好感度自動同步之外。單一機器人程序需能讀寫此目錄。若重新部署會清空本機檔案，請將環境變數 `MORNING_REWARD_DIR` 指向可持久保存的私有目錄。切換目錄前先停機，並移入原有待發檔案。
+
+執行 `node --test` 即可離線測試排程、提醒編輯、簽到補發和背包功能。
+
 ## 開源來源與授權
 
 - 上游專案：[PonnalaShiva/PrimeMusic-Lavalink](https://github.com/PonnalaShiva/PrimeMusic-Lavalink)

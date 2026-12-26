@@ -231,7 +231,7 @@ async function handleModalSubmit(client, interaction, actionType, taskId, userId
     }
 
     const newMessage = interaction.fields.getTextInputValue('editMessageInput');
-    const newWhenStr = interaction.fields.getTextInputValue('editWhenInput');
+    const newWhenStr = interaction.fields.getTextInputValue('editWhenInput').trim();
     let newCronExpression = currentTask.cronExpression; // 預設為舊時間
     let isRecurring = !currentTask.occurrence_count;
 
@@ -253,13 +253,15 @@ async function handleModalSubmit(client, interaction, actionType, taskId, userId
         args: { message: `⏰ **排程提醒**：\n\n>>> ${newMessage}` },
     };
 
-    // 根據是否循環來更新執行次數設定
-    if (isRecurring) {
-        delete updatedTaskConfig.occurrence_count;
-        delete updatedTaskConfig.executedCount;
-    } else {
-        updatedTaskConfig.occurrence_count = 1;
-        updatedTaskConfig.executedCount = 0;
+    // 只改文案時保留原本的執行次數。
+    if (newWhenStr) {
+        if (isRecurring) {
+            delete updatedTaskConfig.occurrence_count;
+            delete updatedTaskConfig.executedCount;
+        } else {
+            updatedTaskConfig.occurrence_count = 1;
+            updatedTaskConfig.executedCount = 0;
+        }
     }
 
     const success = await schedulerManager.addOrUpdateTask(client, client.taskActionFunctions, updatedTaskConfig);

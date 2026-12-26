@@ -173,43 +173,29 @@ module.exports = async (client, interaction) => {
         // ============================
         //      Modal 提交處理
         // ============================
-        if (interaction.isModalSubmit()) {
-            const { customId } = interaction;
-            const parts = customId.split(':');
+        if (interaction.isModalSubmit()) {
+            const parts = interaction.customId.split(':');
+            const [action, taskId, userId] = parts;
+            if (parts.length !== 3 || action !== 'edit-task-modal' || !taskId || !userId) {
+                return interaction.reply({ content: lang.errors?.unknownModal || '⚠️ 未知的 Modal。', ephemeral: true });
+            }
 
-            if (parts.length < 3) {
-                console.error(`[ERROR] Invalid customId format for modal submit: ${customId}`);
-                return interaction.reply({
-                    content: lang.errors?.unknownModal || "⚠️ 未知的 Modal。",
-                    ephemeral: true
-                }).catch(console.error);
-            }
-
-            const actionType = parts[0];
-            const taskId = parts[1];
-            const userIdFromCustomId = parts[2];
-
-            await interaction.deferReply({ ephemeral: true });
-
-            if (actionType.startsWith('edit-task-modal')) {
-                const taskCommand = client.commands.get('task');
-                if (taskCommand?.handleModalSubmit) {
-                    await taskCommand.handleModalSubmit(client, interaction, actionType, taskId, userIdFromCustomId);
-                } else {
-                    await interaction.followUp({
-                        content: lang.errors?.modalHandlerNotFound || "⚠️ 找不到 Modal 處理程式。",
-                        ephemeral: true
-                    }).catch(console.error);
-                }
-            } else {
-                console.warn(`[WARN] Unhandled modal submit: ${customId}`);
-                await interaction.followUp({
-                    content: lang.errors?.unknownModal || "⚠️ 未知的 Modal。",
-                    ephemeral: true
-                }).catch(console.error);
-            }
-            return;
-        }
+            const task = client.commands.get('task');
+            if (!task?.handleModalSubmit) {
+                return interaction.reply({ content: lang.errors?.modalHandlerNotFound || '⚠️ 找不到 Modal 處理程式。', ephemeral: true });
+            }
+            // 由 task 驗證使用者，並且只在驗證通過後 defer 一次。
+            try {
+                await task.handleModalSubmit(client, interaction, action, taskId, userId);
+            } catch (error) {
+                console.error('[ TASK ] 編輯提醒失敗', error.message);
+                if (interaction.replied) return;
+                const content = '⚠️ 無法確認編輯結果，請使用 /task list 查看提醒。';
+                if (interaction.deferred) await interaction.editReply({ content });
+                else await interaction.reply({ content, ephemeral: true });
+            }
+            return;
+        }
 
         // ============================
         //      自動補全處理

@@ -111,7 +111,8 @@ function getCollections() {
 }
 
 function getBaseStorage() {
-
+    // 啟動連線失敗時，讓下一次背包操作透過 MongoClient 重新連線。
+    if (!client && mongoURI) client = new MongoClient(mongoURI);
     if (!client) {
         throw new Error('MongoDB 尚未連線');
     }
