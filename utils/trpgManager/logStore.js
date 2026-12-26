@@ -1,13 +1,26 @@
 'use strict';
 
+const { createJournal } = require('./logRetry');
+const { summarize } = require('./logReport');
+
 class LogError extends Error {}
 
-// One queue per Discord channel/thread. No transcript or active session is cached.
+function validName(name) {
+    if (!name?.trim() || name.length > 100 || /[\r\n]/.test(name)) {
+        throw new LogError('請使用 1 到 100 字的單行日誌名稱。');
+    }
+    return name.trim();
+}
+
 function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollection: states,
-    trpgLogEntryCollection: entries }) {
+    trpgLogEntryCollection: entries }, { journal = createJournal(null), now = () => new Date() } = {}) {
     const queues = new Map();
+    // Retain only confirmed activity and settings for the current bot process.
+    const known = new Map();
     let indexes;
-    function ensureIndexes() {
+    const rules = new Map();
+    let timer, loading;
+    async function ensureIndexes() {
         if (!indexes) {
             indexes = Promise.all([
                 sessions.createIndex({ guildId: 1, channelId: 1, logName: 1 },
@@ -23,123 +36,292 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
         if (!guildId || !channelId) throw new LogError('無法辨識日誌頻道。');
         const key = guildId + ':' + channelId;
         const previous = queues.get(key) || Promise.resolve();
-        // Wait for both the preceding operation and the Discord reply. A rejected
-        // reply must not let later operations overtake a pending write.
         const task = Promise.allSettled([previous, ready]).then(async ([, reply]) => {
             if (reply.status === 'rejected') throw reply.reason;
-            await ensureIndexes();
-            return work(key);
+            return work(key, reply.value);
         });
-        // A failed write must not break subsequent operations.
         const cleanup = () => { if (queues.get(key) === tail) queues.delete(key); };
         const tail = task.then(cleanup, cleanup);
         queues.set(key, tail);
         return task;
     }
 
-    function append(scope, entry, published) {
-        return ordered(scope, published, async key => {
-            // Reserve a sequence and get the active session together. No upsert for chat.
-            const state = await states.findOneAndUpdate(
-                { _id: key, isLogging: true }, { $inc: { sequence: 1 } },
-                { returnDocument: 'after', includeResultMetadata: false });
-            if (!state?.sessionId) return;
-            await entries.updateOne({ _id: entry.eventId }, {
-                $setOnInsert: { ...entry, ...scope, sessionId: state.sessionId, sequence: state.sequence }
-            }, { upsert: true });
+    function remember(key, state) {
+        if (state?.rule) rules.set(key, state.rule);
+        else rules.delete(key);
+        if (state?.sessionId || state?.rule || state?.kpRoleId || state?.outputId) known.set(key, state);
+        else known.delete(key);
+        return state;
+    }
+
+    async function readState(key) {
+        return remember(key, await states.findOne({ _id: key }));
+    }
+
+    async function changeState(key, state, changes) {
+        const filter = state?.sessionId ? { _id: key, sessionId: state.sessionId } : { _id: key };
+        try {
+            const result = await states.updateOne(filter, { $set: changes }, { upsert: !state?.sessionId });
+            if (!result.matchedCount && !result.upsertedCount) throw new LogError('日誌狀態已變更，請用 /log status 確認。');
+        } catch (error) {
+            // A timed-out pause may have committed. Do not trust the previous recording flag.
+            known.delete(key);
+            throw error;
+        }
+        return remember(key, { ...state, ...changes });
+    }
+
+    async function write(scope, key, state, row) {
+        // Re-read the actual BSON ID from state on restart. Never replay into another log.
+        if (String(state?.sessionId) !== row.session) throw new LogError('待補寫的場次不符，已停止補寫。');
+        const reserved = await states.findOneAndUpdate(
+            { _id: key, sessionId: state.sessionId }, { $inc: { sequence: 1 } },
+            { returnDocument: 'after', includeResultMetadata: false });
+        if (!reserved) throw new LogError('場次已變更，未寫入其他日誌。');
+        const event = row.event;
+        await entries.updateOne({ _id: event.eventId }, {
+            $setOnInsert: { ...event, at: new Date(event.at), ...scope,
+                sessionId: state.sessionId, sequence: reserved.sequence }
+        }, { upsert: true });
+    }
+
+    async function flush(scope, key, state) {
+        if (journal.blocked(key)) throw new LogError('待補寫檔案損壞，請通知 Bot 管理員。');
+        const rows = journal.rows(key);
+        let done = 0;
+        try {
+            for (const row of rows) {
+                await write(scope, key, state, row);
+                done++;
+            }
+        } finally {
+            if (done) journal.save(key, rows.slice(done));
+        }
+        return done;
+    }
+
+    async function capture(scope, key, state, entry) {
+        const row = { session: String(state.sessionId), event: { ...entry, part: state.part || 0 } };
+        const rows = journal.rows(key);
+        if (!rows.length && !journal.blocked(key)) {
+            try {
+                await write(scope, key, state, row);
+                return { pending: 0 };
+            } catch (error) {
+                console.error('[TRPG] 寫入失敗，已排入補寫', error.code || error.name);
+            }
+        }
+        if (!rows.some(item => item.event.eventId === entry.eventId)) journal.save(key, [...rows, row]);
+        return { pending: journal.rows(key).length, first: rows.length === 0,
+            volatile: journal.volatile(key) || journal.blocked(key) };
+    }
+
+    function append(scope, pending) {
+        return ordered(scope, pending, async (key, entry) => {
+            if (!entry) return;
+            const state = known.get(key) || await readState(key);
+            if (state?.isLogging && state.sessionId) return capture(scope, key, state, entry);
         });
     }
 
-    async function readSession(scope, session) {
-        const records = await entries.find({ ...scope, sessionId: session._id }).sort({ sequence: 1 }).toArray();
-        return { session, records };
+    async function retryAll() {
+        await Promise.all(journal.keys().map(key => {
+            const [guildId, channelId] = key.split(':');
+            const scope = { guildId, channelId };
+            return ordered(scope, null, async () => flush(scope, key, await readState(key)))
+                .catch(error => console.error('[TRPG] 補寫未完成', error.code || error.name));
+        }));
     }
 
-    function command(scope, action, logName, legacy = false, acknowledged) {
+    async function readSession(scope, session, options, action) {
+        const query = { ...scope, sessionId: session._id };
+        if (action === 'parts') query.type = 'mark';
+        else if (action === 'notes') Object.assign(query, { type: 'note', authorId: options.authorId });
+        else query.type = { $ne: 'note' };
+        if (options.part) {
+            if (!session.parts?.some(p => p.number === options.part)) throw new LogError('找不到這一場。');
+            query.part = options.part;
+        }
+        const records = [];
+        const needle = options.keyword?.trim().toLowerCase();
+        if (action === 'search' && !needle) throw new LogError('請指定搜尋文字。');
+        // The display text contains the full roll breakdown. Skip raw dice arrays on reads.
+        const projection = { results: 0, groups: 0, candidates: 0 };
+        if (action === 'stat') projection.text = 0;
+        for await (const row of entries.find(query, { projection }).sort({ sequence: 1 })) {
+            if (row.type === 'note' && (action !== 'notes' || row.authorId !== options.authorId)) continue;
+            if (row.type === 'ooc' && !options.includeOoc) continue;
+            if (action === 'search' && !row.text.toLowerCase().includes(needle)) continue;
+            records.push(row);
+        }
+        return { session, records, part: options.part };
+    }
+
+    function command(scope, action, logName, legacy = false, acknowledged, options = {}) {
         return ordered(scope, acknowledged, async key => {
-            if (legacy && !['list', 'get', 'stat', 'export'].includes(action)) {
-                throw new LogError('舊版日誌僅供查閱。');
+            if (legacy && !['list', 'get', 'stat', 'export'].includes(action)) throw new LogError('舊版日誌僅供查閱。');
+            let state, offline = false;
+            if (!legacy) {
+                try { state = await readState(key); }
+                catch (error) {
+                    if (action !== 'status') throw error;
+                    offline = true;
+                    state = known.get(key);
+                }
             }
+            options.authorize?.(state);
+            const pending = journal.rows(key).length;
+            const health = { state, pending, offline, volatile: journal.volatile(key), blocked: journal.blocked(key) };
+            if (action === 'status') return health;
+            if (action === 'retry') return { count: await flush(scope, key, state) };
+            await ensureIndexes();
             const filter = legacy ? { guildId: scope.guildId, channelId: { $exists: false } } : scope;
-            const state = legacy ? null : await states.findOne({ _id: key });
-            if (action === 'list') {
-                const logs = await sessions.find(filter, { projection: { logName: 1, createdAt: 1 } })
+            const live = legacy ? filter : { ...filter, deletedAt: { $exists: false } };
+            if (action === 'list' || action === 'trash') {
+                const query = action === 'trash' ? { ...scope, deletedAt: { $exists: true } } : live;
+                const logs = await sessions.find(query, { projection: { logName: 1, createdAt: 1 } })
                     .sort({ createdAt: -1 }).toArray();
-                return { logs, state };
+                return { ...health, logs };
             }
-            if (action === 'new') {
-                if (!logName || logName.length > 100 || /[\r\n]/.test(logName)) {
-                    throw new LogError('請使用 1 到 100 字的單行日誌名稱。');
+            if (action === 'config') {
+                const settings = { ...scope };
+                for (const field of ['rule', 'kpRoleId', 'outputId']) {
+                    if (options.settings?.[field] !== undefined) settings[field] = options.settings[field];
                 }
-                if (state?.sessionId) throw new LogError('本頻道已有日誌，請先用 /log halt 或 /log end 結束。');
-                const session = { ...scope, logName, createdAt: new Date() };
-                let result;
-                try {
-                    result = await sessions.insertOne(session);
-                } catch (error) {
-                    if (error.code === 11000) throw new LogError('本頻道已有同名日誌，可使用 /log on 繼續。');
-                    throw error;
+                return { ...health, state: await changeState(key, state, settings) };
+            }
+            if (!legacy && (pending || health.blocked) && !['off', 'mark', 'note', 'npc', 'narrate'].includes(action)) {
+                throw new LogError('仍有資料待補寫，請先用 /log retry。可先用 /log off 暫停。');
+            }
+            if (['mark', 'note', 'npc', 'narrate'].includes(action)) {
+                if (!state?.isLogging) throw new LogError('請先開始或繼續記錄。');
+                if (!options.event?.text?.trim()) throw new LogError('請填入內容。');
+                if (action !== 'note') await options.announce?.(options.event.text);
+                return capture(scope, key, state, options.event);
+            }
+            if (action === 'new' || action === 'on') {
+                const name = validName(logName || (action === 'on' && state?.currentLogName) || '');
+                if (state?.sessionId && (action === 'new' || state.currentLogName !== name)) {
+                    throw new LogError('本頻道已有日誌，請先用 /log halt 或 /log end 結束。');
                 }
-                await activate(key, scope, result.insertedId, logName);
-                return { name: logName };
+                if (state?.isLogging) throw new LogError('這份日誌已在記錄中。');
+                let session = await sessions.findOne({ ...scope, logName: name });
+                if (action === 'new' && session) throw new LogError('本頻道已有同名日誌，請續錄或先從回收桶復原。');
+                if (action === 'on' && (!session || session.deletedAt)) throw new LogError('本頻道沒有這份日誌。');
+                const part = (session?.parts?.length || 0) + 1;
+                const title = options.chapter ? validName(options.chapter) : '第 ' + part + ' 場';
+                // No activation or session creation until the public notice succeeds.
+                await options.announce?.(`📖 ${action === 'new' ? '開始' : '繼續'}記錄「${name}」 · ${title}`);
+                const startedAt = now();
+                const parts = session?.parts || [];
+                // Recover an interrupted activation or finalization without double-counting an open interval.
+                const last = parts.at(-1);
+                if (last && !last.endedAt) last.interrupted = true;
+                parts.push({ number: part, title, startedAt });
+                if (session) {
+                    const updated = await sessions.updateOne({ ...live, _id: session._id }, { $set: { parts }, $unset: { endedAt: '' } });
+                    if (!updated.matchedCount) throw new LogError('日誌已變更，請重新確認。');
+                } else {
+                    session = { ...scope, logName: name, createdAt: startedAt, parts };
+                    const added = await sessions.insertOne(session);
+                    session._id = added.insertedId;
+                }
+                const active = { ...scope, sessionId: session._id, currentLogName: name, isLogging: true, part };
+                await changeState(key, state, active);
+                return { name };
             }
             if (['off', 'halt', 'end'].includes(action)) {
                 if (!state?.sessionId) throw new LogError('本頻道沒有使用中的日誌。');
                 if (action === 'off' && !state.isLogging) throw new LogError('日誌已暫停。');
-                const session = await sessions.findOne({ ...scope, _id: state.sessionId });
+                const session = await sessions.findOne({ ...live, _id: state.sessionId });
                 if (!session) throw new LogError('找不到使用中的日誌。');
                 const changes = action === 'off' ? { isLogging: false } :
-                    { isLogging: false, currentLogName: null, sessionId: null };
-                await states.updateOne({ _id: key, sessionId: state.sessionId }, { $set: changes });
-                if (action !== 'off') {
-                    session.endedAt = new Date();
-                    await sessions.updateOne({ ...scope, _id: session._id }, { $set: { endedAt: session.endedAt } });
+                    { isLogging: false, currentLogName: null, sessionId: null, part: null };
+                await changeState(key, state, changes);
+                const endedAt = now();
+                const parts = session.parts || [];
+                const last = parts.at(-1);
+                if (last && !last.endedAt) last.endedAt = endedAt;
+                const fields = action === 'off' ? { parts } : { parts, endedAt };
+                await sessions.updateOne({ ...scope, _id: session._id }, { $set: fields });
+                if (action === 'end') {
+                    const data = await readSession(scope, { ...session, ...fields }, options, action);
+                    return { ...data, outputId: state.outputId };
                 }
-                if (action === 'end') return readSession(scope, session);
                 return { name: session.logName };
             }
 
-            const name = logName || (['stat', 'on'].includes(action) && state?.currentLogName);
+            const name = logName || state?.currentLogName;
             if (!name) throw new LogError('請指定日誌名稱。');
-            const session = await sessions.findOne({ ...filter, logName: name });
+            const query = action === 'restore' ? { ...scope, deletedAt: { $exists: true } } : live;
+            const session = await sessions.findOne({ ...query, logName: name });
             if (!session) throw new LogError(legacy ? '找不到這份舊版日誌。' : '本頻道沒有這份日誌。');
             if (legacy) return { session, legacy: true };
-            const query = { ...scope, sessionId: session._id };
+            const id = { ...scope, _id: session._id };
+            if (['del', 'rename'].includes(action) && (state?.currentLogName === name || !session.endedAt)) {
+                throw new LogError('請先結束日誌。');
+            }
             switch (action) {
-                case 'on':
-                    if (state?.currentLogName === name && state.isLogging) throw new LogError('這份日誌已在記錄中。');
-                    await activate(key, scope, session._id, name);
-                    await sessions.updateOne({ ...scope, _id: session._id }, { $unset: { endedAt: '' } });
-                    return { name };
                 case 'del':
-                    if (state?.currentLogName === name) throw new LogError('刪除前請先結束目前日誌。');
-                    await entries.deleteMany(query);
-                    await sessions.deleteOne({ ...scope, _id: session._id });
+                    if (!options.confirm) throw new LogError('請用 /log del 並設定 confirm:true 確認移至回收桶。');
+                    await sessions.updateOne(id, { $set: { deletedAt: now() } });
                     return { name };
-                case 'stat': {
-                    const counts = { critical: 0, extreme: 0, hard: 0, success: 0, failure: 0, fumble: 0 };
-                    const checks = entries.find({ ...query, type: 'check', command: 'ra' }, { projection: { result: 1 } });
-                    for await (const row of checks) {
-                        if (Object.hasOwn(counts, row.result)) counts[row.result]++;
-                    }
-                    return { name, counts };
+                case 'restore':
+                    await sessions.updateOne(id, { $unset: { deletedAt: '' } });
+                    return { name };
+                case 'rename': {
+                    const newName = validName(options.newName);
+                    if (await sessions.findOne({ ...scope, logName: newName })) throw new LogError('本頻道已有同名日誌。');
+                    await sessions.updateOne(id, { $set: { logName: newName } });
+                    return { name: newName };
                 }
+                case 'merge': {
+                    const other = await sessions.findOne({ ...live, logName: options.other });
+                    if (!other || other.logName === name) throw new LogError('請選本頻道兩份不同的日誌。');
+                    const first = await readSession(scope, session, options, action);
+                    const second = await readSession(scope, other, options, action);
+                    return { sections: [first, second], name: name + '＋' + other.logName };
+                }
+                case 'parts':
+                case 'stat':
+                case 'search':
+                case 'notes':
                 case 'get':
-                case 'export':
-                    return readSession(scope, session);
-                default:
-                    throw new LogError('未知的日誌指令。');
+                case 'export': {
+                    const data = await readSession(scope, session, options, action);
+                    if (action === 'stat') return summarize(data, now());
+                    return { ...data, outputId: state?.outputId };
+                }
+                default: throw new LogError('未知的日誌指令。');
             }
         });
     }
 
-    function activate(key, scope, sessionId, name) {
-        return states.updateOne({ _id: key }, {
-            $set: { ...scope, sessionId, currentLogName: name, isLogging: true }
-        }, { upsert: true });
+    function start(autoRetry = true) {
+        loading = (async () => {
+            for await (const row of states.find({ rule: { $exists: true } }, { projection: { rule: 1 } })) {
+                if (!known.has(row._id)) rules.set(row._id, row.rule);
+            }
+        })().catch(() => console.error('[TRPG] 無法載入頻道房規'));
+        if (!autoRetry) return;
+        let busy = false;
+        async function tick() {
+            if (busy) return;
+            busy = true;
+            try { await retryAll(); }
+            finally { busy = false; }
+        }
+        void tick();
+        timer = setInterval(tick, 30000);
+        timer.unref();
     }
 
-    return { append, command };
+    async function ruleFor(scope) {
+        await loading;
+        return rules.get(scope.guildId + ':' + scope.channelId) || 'original';
+    }
+
+    return { append, command, retryAll, start, ruleFor, close: () => clearInterval(timer) };
 }
 
 module.exports = { createLogStore, LogError };
