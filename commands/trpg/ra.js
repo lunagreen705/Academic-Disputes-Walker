@@ -12,12 +12,15 @@ module.exports = {
             name: 'skill',
             description: '技能名稱',
             type: ApplicationCommandOptionType.String,
+            max_length: 200,
             required: true,
         },
         {
             name: 'target',
             description: '目標數值 (0-100)',
             type: ApplicationCommandOptionType.Integer,
+            min_value: 0,
+            max_value: 100,
             required: true,
         }
     ],

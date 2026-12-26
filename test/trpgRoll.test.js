@@ -1,0 +1,47 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { RollError, evaluate, rollSingle, check } = require('../utils/trpgManager/roll');
+
+test('compound rolls count each die once and preserve subtraction, precedence and parentheses', () => {
+    const roll = text => evaluate(text, () => 0.42);
+    assert.equal(roll('1d6+1d4').total, 5);
+    assert.equal(roll('1D6 - 1d4').total, 1);
+    assert.equal(roll('d6 + d4 * 2').total, 7);
+    assert.equal(roll('(d6+d4)×2').total, 10);
+    assert.equal(roll('-(2d6+6)x5').total, -60);
+    assert.equal(roll('d6/2').total, 1.5);
+    assert.equal(roll('2d6+3-2').total, 7);
+    const sequence = [0, 0.999, 0.25];
+    const result = evaluate('2d6 - d4', () => sequence.shift());
+    assert.deepEqual(result.groups, [
+        { faces: 6, rolls: [1, 6], total: 7 }, { faces: 4, rolls: [2], total: 2 }
+    ]);
+    assert.equal(result.total, 5);
+});
+
+test('reject malformed, partial, unsafe and excessively large expressions', () => {
+    for (const input of ['', '20', 'd', 'd6d4', 'd6 2', '2d6+', '(1d6', 'd6)', 'd4junk', 'd6/0',
+        'd6/(1-1)', '1.2d6', '0d6', '101d6', 'd1', 'd1001', '100d6+'.repeat(5) + 'd6',
+        '('.repeat(21) + 'd6' + ')'.repeat(21), 'd6+' + '1'.repeat(198), '1d6+9007199254740991']) {
+        assert.throws(() => evaluate(input), RollError, input);
+    }
+    assert.equal(evaluate(Array(5).fill('100d1000').join('+'), () => 0.999999).total, 500000);
+});
+
+test('rd accepts whole face counts only, including both endpoints', () => {
+    assert.equal(rollSingle('1', () => 0).total, 1);
+    assert.equal(rollSingle(' 10000 ', () => 0.99999).total, 10000);
+    for (const input of ['10x', '1e2', '10.5', '-2', '', '0', '10001']) {
+        assert.throws(() => rollSingle(input), RollError);
+    }
+});
+
+test('ra retains the existing house rule and uses rounded-down thresholds', () => {
+    assert.deepEqual([1, 2, 10, 11, 26, 27, 53, 54, 95, 96, 100].map(roll => check(roll, 53)),
+        ['critical', 'extreme', 'extreme', 'hard', 'hard', 'success', 'success', 'failure', 'failure', 'fumble', 'fumble']);
+    assert.equal(check(1, 0), 'critical');
+    assert.equal(check(2, 0), 'failure');
+    assert.equal(check(96, 100), 'fumble');
+    for (const target of [-1, 101, NaN, 1.5]) assert.throws(() => check(50, target), RollError);
+});
