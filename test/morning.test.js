@@ -29,10 +29,17 @@ function setup() {
         }, () => roll);
     return { profile, drop };
 }
-test('grade thresholds', async () => {
-    for (const [score, chance] of [[95,1],[75,.6],[60,.35],[40,.2],[20,.1],[0,.05]]) {
-        assert.ok(await setup().drop(score, chance - .001));
-        if (chance < 1) assert.equal(await setup().drop(score, chance), null);
+test('every score awards an item with the intended rarity distribution', async () => {
+    for (let score = 0; score <= 100; score++) {
+        const counts = { N: 0, R: 0, SR: 0, SSR: 0 };
+        for (let n = 0; n < 100; n++) {
+            const item = await setup().drop(score, n / 100);
+            counts[item.rarity]++;
+        }
+        const expected = score < 20 ? [90,10,0,0] : score < 40 ? [75,21,4,0] :
+            score < 60 ? [55,34,10,1] : score < 75 ? [30,46,20,4] :
+            score < 95 ? [10,45,35,10] : [0,25,50,25];
+        assert.deepEqual(Object.values(counts), expected, 'score ' + score);
     }
 });
 test('concurrent greetings award once and replay cannot recreate traded item', async () => {
@@ -43,9 +50,9 @@ test('concurrent greetings award once and replay cannot recreate traded item', a
     assert.equal(profile.inventory.pop().rarity, 'SSR');
     assert.equal(await drop(95,0,uid+'2'), null);
 });
-test('miss consumes today only', async () => {
+test('daily limit resets tomorrow', async () => {
     const { drop } = setup();
-    assert.equal(await drop(0,.5), null);
+    assert.equal((await drop(0,.99999)).rarity, 'N');
     assert.equal(await drop(100,0,uid+'1'), null);
     assert.equal((await drop(100,.9,uid+'2','2026-12-27')).source, '早上好基地');
 });

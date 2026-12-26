@@ -2,6 +2,15 @@
 
 // Persistent inventory. Affection is deliberately not initialized or modified here.
 const MAX_ITEMS = 1500;
+// Percentages by mission grade, highest first. The remaining probability is N.
+const MORNING_RATES = [
+    { min: 95, ssr: 25, sr: 50, r: 25 }, // S
+    { min: 75, ssr: 10, sr: 35, r: 45 }, // A
+    { min: 60, ssr: 4, sr: 20, r: 46 },  // B
+    { min: 40, ssr: 1, sr: 10, r: 34 },  // C
+    { min: 20, ssr: 0, sr: 4, r: 21 },   // D
+    { min: 0, ssr: 0, sr: 0, r: 10 }     // F
+];
 const TRADE_TTL = 24 * 60 * 60 * 1000;
 const TYPES = new Set(['item', 'title']);
 const ID = /^\d{17,20}$/;
@@ -57,32 +66,29 @@ function createInventoryManager(getStorage) {
         if (profile.grantIds?.includes(id)) throw new InventoryError('這筆發放已處理，不會再次發放。');
         throw new InventoryError(`背包已滿（${MAX_ITEMS} 件）。`);
     }
-    // Record misses too. Only one update per Taipei day can win, even across workers.
+    // Only one reward per Taipei day, even across workers.
     async function morningDrop(userId, id, day, score, draw, random = Math.random) {
         checkId(userId); checkId(id);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isInteger(score) || score < 0 || score > 100) {
             throw new InventoryError('簽到資料不合法。');
         }
-        const chance = score >= 95 ? 100 : score >= 75 ? 60 : score >= 60 ? 35 :
-            score >= 40 ? 20 : score >= 20 ? 10 : 5;
+        const name = draw('異常物品');
+        if (typeof name !== 'string' || !name.trim() || name.length > 100) {
+            throw new InventoryError('異常物品牌堆暫時無法使用。');
+        }
+        const { ssr, sr, r } = MORNING_RATES.find(row => score >= row.min);
+        const roll = random();
+        const rarity = roll < ssr / 100 ? 'SSR' : roll < (ssr + sr) / 100 ? 'SR' :
+            roll < (ssr + sr + r) / 100 ? 'R' : 'N';
+        const reward = { id, type: 'item', name: name.trim(), rarity, source: '早上好基地',
+            tradeable: true, createdAt: new Date() };
         const update = { $set: { lastMorningRoll: day } };
         const filter = { _id: userId, grantIds: { $ne: id }, $or: [
             { lastMorningRoll: { $exists: false } }, { lastMorningRoll: { $lt: day } }
         ] };
-        let reward = null;
-        if (random() * 100 < chance) {
-            const name = draw('異常物品');
-            if (typeof name !== 'string' || !name.trim() || name.length > 100) {
-                throw new InventoryError('異常物品牌堆暫時無法使用。');
-            }
-            const roll = random();
-            const rarity = roll < 0.01 ? 'SSR' : roll < 0.10 ? 'SR' : roll < 0.40 ? 'R' : 'N';
-            reward = { id, type: 'item', name: name.trim(), rarity, source: '早上好基地',
-                tradeable: true, createdAt: new Date() };
-            filter[`inventory.${MAX_ITEMS - 1}`] = { $exists: false };
-            update.$push = { inventory: reward };
-            update.$addToSet = { grantIds: id };
-        }
+        filter[`inventory.${MAX_ITEMS - 1}`] = { $exists: false };
+        update.$push = { inventory: reward };
+        update.$addToSet = { grantIds: id };
         const { profiles } = getStorage();
         await profiles.updateOne({ _id: userId }, { $setOnInsert: {
             inventory: [], equippedTitle: null, grantIds: []
