@@ -4,7 +4,7 @@
 
 ## 權威資料來源
 
-簽到和背包以 Discord 使用者為單位，跨伺服器共用。Discord 的使用者、訊息和互動編號必須保持十進位字串，避免轉成 JavaScript 數值造成精度損失。帳本切換由啟動時的 `BASE_ECONOMY` 決定。
+簽到和背包以 Discord 使用者為單位，跨伺服器共用。Discord 的使用者、訊息和互動編號必須保持十進位字串，避免轉成 JavaScript 數值造成精度損失。下表適用於預設檔案模式。完成[資料遷移](RUNTIME.md)並選用 `BOT_STATE_STORAGE=mongo` 時，所有餘額以 Profiles 為準，抽取收費仍由 `BASE_ECONOMY` 決定。
 
 | 模式 | 餘額讀寫 | 使用 `/draw` 抽異常物品與隨機稱號 |
 | --- | --- | --- |
@@ -20,10 +20,11 @@
 
 | 資料庫 | 集合 | 用途與備份 |
 | --- | --- | --- |
-| `Academic-Disputes-base` | `Profiles`、`Trades` | 基地玩家與交易，兩者均備份 |
+| `Academic-Disputes-base` | `Profiles`、`Trades` | 基地玩家與交易，兩者均備份。Mongo 儲存模式下，Profiles.pendingMorning 保存尚待入帳的道具 |
+| `Academic-Disputes-base` | `Runtime` | 遷移標記和每則私人提醒的執行時間、版本與租約，納入第二版備份 |
 | `Academic-Disputes-music` | `SongPlayLists`、`AutoplaySettings` | 播放清單、自動播放設定，均備份。播放中的佇列只在記憶體 |
 | `Telegram-Bot` | `Subscribers`、舊版 `Links` | [讀者通知](../telegram/README.md) 只用訂閱表的正整數 `chatId`。原叢集備份保留兩個集合以相容舊檔。獨立叢集須另備份 |
-| `Telegram-Bot` | `Works`、`Publications`、`PixivWatch` | 作品目錄、排程和 Pixiv 進度。按 Bot 與作者區分，這三個集合獨立備份。回饋文字不寫入資料庫 |
+| `Telegram-Bot` | `Works`、`Publications`、`PixivWatch` | 作品目錄、排程和 Pixiv 進度。按 Bot 與作者區分，同叢集由第二版備份涵蓋，獨立叢集需另備份。回饋文字不寫入資料庫 |
 | `TRPG-CoC-Records` | `CoCCharacters`、`TRPGSessions`、`TRPGLogStates`、`TRPGLogEntries` | 角色、場次與團錄，均備份 |
 | `TRPG-CoC-Records` | `CoCWebSessions`、`TRPGLogShares` | 排除網頁會話與分享，還原後重新登入、發行連結 |
 | `google` | `token` | 排除 OAuth 授權資料，必要時重新授權 |
@@ -44,7 +45,7 @@
 
 ### 同時操作時怎麼結算
 
-- **簽到**　先在本機保存當日訊息編號、分數與抽值，接著加好感度、準備名稱、結算物品。待發紀錄依日期排序，補發以 `lastMorningRoll` 和 `grantIds` 防重。滿包時先清出空間。這些步驟橫跨兩個儲存位置，停機恰好落在步驟之間時，點數和物品須分開核對。
+- **預設檔案模式簽到**　先在本機保存當日訊息編號、分數與抽值，接著加好感度、準備名稱、結算物品。待發紀錄依日期排序，補發以 `lastMorningRoll` 和 `grantIds` 防重。滿包時先清出空間。這些步驟橫跨兩個儲存位置，停機恰好落在步驟之間時，點數和物品須分開核對。
 - **扣點**　單價取 `BASE_DRAW_COST`，預設 1，允許 1 至 999999 的整數。確認時重新核對身分、費用、時效與開關。在一次 `findOneAndUpdate` 同時確認餘額足夠、編號未處理、背包有空位，扣點並寫入收藏、圖鑑和防重編號。剛好足額可扣至零。無效牌堆、空結果或餘額不足不會扣款。其餘牌堆維持原行為。
 - **交易**　`Trades._id` 為交易編號。`from`、`to` 為雙方，`give` 和 `want` 是當時的收藏摘要。`pending` 有效 24 小時，提案不鎖定物品。雙方可取消，只有收件人可接受。在同一筆交易中重查所有權、裝備、期限與可交易狀態，再交換物件並更新雙方圖鑑，最後標記 `completed`。取消標記 `cancelled`。逾期以 `expiresAt` 判斷，紀錄仍可能存在。
 - **回收**　本人在 30 秒內確認，限可交易的正式物品。重新比對物品、持有人及狀態後，一次更新移除物件並增加材料。已轉手、已回收、測試物品和稱號不適用。回收後無直接復原按鈕，材料尚無兌換功能。

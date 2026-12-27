@@ -21,6 +21,7 @@
 | `TOKEN`、`mongodbUri` | Discord 登入和 MongoDB 連線。大小寫須完全一致。涉及交易和快照備份需支援交易的副本集或分片叢集 |
 | `BOT_STATE_DIR`、`MORNING_REWARD_DIR`、`TRPG_PENDING_DIR` | 提醒與事件、簽到補發、團錄補寫。詳見[檔案清單](DATABASE.md) |
 | `BASE_AFFECTION_FILE` | 已核對且存在的私有好感度 JSON 絕對路徑。指定後停止舊好感度的 GitHub 寫回 |
+| `BOT_STATE_STORAGE` | 預設 `file`。使用 `mongo` 前，先依[運行手冊](RUNTIME.md)驗證餘額、待補發紀錄與提醒，維持原有抽取開關。 |
 | `BASE_ECONOMY`、`BASE_DRAW_COST`、`BASE_DRAW_PAUSED` | 預設 `0`、`1`、`0`。切換流程見下節。正式環境維持 `INVENTORY_TEST_GRANT=false` |
 | `TG_TOKEN`、`TG_ADMIN_ID`、`TG_MONGODB_URI`、選填 `TG_PIXIV_FEED_URL` | 僅供獨立的 Telegram 服務使用，見[設定範本](../telegram/.env.example) |
 | `OPS_ALERT_CHANNEL_ID`、`OPS_ADMIN_TOKEN` | 私有維運頻道和網頁管理權杖，可分別啟用，空白則關閉對應功能 |
