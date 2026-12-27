@@ -5,6 +5,7 @@ const http = require('node:http');
 const { MongoClient } = require('mongodb');
 const { createNotices } = require('./notices');
 const { createReaders, isReader } = require('./readers');
+const { createPublications } = require('./publications');
 const { poll, report } = require('./poll');
 
 function settings(env) {
@@ -16,10 +17,10 @@ function settings(env) {
         throw Error('請設定 TG_TOKEN、TG_ADMIN_ID 與 TG_MONGODB_URI（或 mongodbUri）。');
     }
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('PORT 格式錯誤。');
-    return { admin, token, uri, port };
+    return { admin, token, uri, port, feed: env.TG_PIXIV_FEED_URL?.trim() };
 }
 
-async function main({ admin, token, uri, port }) {
+async function main({ admin, token, uri, port, feed }) {
     const stop = new AbortController();
     const { signal } = stop;
     const health = { state: 'starting' };
@@ -28,7 +29,7 @@ async function main({ admin, token, uri, port }) {
     const readers = createReaders(db.collection('Subscribers'));
     const { TelegramBot } = require('node-telegram-bot-api');
     const bot = new TelegramBot(token, {
-        polling: false,
+        polling: false, filepath: false,
         request: {
             timeoutMs: 35000,
             maxRetriesOn429: 1,
@@ -56,7 +57,14 @@ async function main({ admin, token, uri, port }) {
         await poll({
             bot, signal, health,
             connect: async () => { await mongo.connect(); await db.command({ ping: 1 }); },
-            create: username => createNotices({ admin, username, bot, readers, report })
+            create: async (username, botId) => {
+                const store = createPublications(db, botId, admin);
+                await store.prepare();
+                return createNotices({
+                    admin, username, bot, readers, store, feed, report,
+                    active: () => !signal.aborted && health.state === 'ready'
+                });
+            }
         });
     } finally {
         server?.close();

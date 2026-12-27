@@ -35,7 +35,7 @@ flowchart TD
 | 晚安事件與對話 | [aiCreate](../events/aiCreate.js) → `utils/ai` | 沿用原有對話與事件界線。簽到掉落與抽取由本地規則計算，不將玩家背包送入模型 |
 | 播放與續播 | `commands/music` → [player](../utils/music/player.js) → Riffy | `raw` 事件轉交語音狀態和語音伺服器更新。語音連線、節點可用性、音源可讀性須分開判斷 |
 | 提醒與天氣 | [schedulerManager](../utils/normal/schedulerManager.js) → `reminders.js`、`rainAlerts.js` | 共用排程可從 GitHub 載入。私人提醒寫入私有磁碟，初始化時會停止舊計時器 |
-| Telegram | [輪詢](../telegram/poll.js) → [私訊與通知](../telegram/notices.js) → [訂閱](../telegram/readers.js) | 只接受讀者私訊，作者 ID 與預覽均須驗證 |
+| Telegram | [輪詢](../telegram/poll.js) → [私訊與通知](../telegram/notices.js) → [訂閱](../telegram/readers.js)、[發布](../telegram/broadcast.js)、[排程儲存](../telegram/publications.js)、[作品偵測](../telegram/pixiv.js)、[回饋](../telegram/feedback.js) | 只接受讀者私訊，作者 ID 與預覽均須驗證 |
 | 跑團與網頁 | `utils/trpgManager`、`web/trpg`、[TRPG 說明](TRPG.md) | 保留團錄寫入、閱讀權限與限時分享的界線 |
 | 維運 | [monitor](../utils/ops/monitor.js) → [Discord](../commands/normal/operations.js)、[後台 API](../utils/ops/admin.js)、`web/admin` | 只向前端送出固定服務名稱、狀態及簡短代碼，絕不送出原始例外、私訊或連線字串 |
 

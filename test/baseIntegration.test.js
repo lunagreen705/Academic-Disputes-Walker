@@ -112,3 +112,126 @@ integration('reader subscriptions reuse legacy chat IDs and exclude groups and d
     await assert.rejects(readers.join(-44));
     assert.equal(await records.countDocuments({ chatId: -44 }), 1);
 });
+
+integration('scheduled posts survive restart, can be cancelled and are claimed once across workers', async t => {
+    const { db } = await fixture(t);
+    const { createPublications, runDue } = require('../telegram/publications');
+    const { createReaders } = require('../telegram/readers');
+    const store = createPublications(db, 77, 7);
+    const other = createPublications(db, 77, 8);
+    const readers = createReaders(db.collection('Subscribers'));
+    await store.prepare();
+    await readers.join(11);
+    const entry = { text: '預約公告', photo: 'file_id', rows: [] };
+    for (const key of ['job1', 'job2', 'job1']) await store.schedule({ key, due: 100, entry });
+    assert.equal((await store.scheduled(0)).length, 2);
+    assert.equal(await other.cancel('job1'), false);
+    assert.equal(await store.cancel('job2'), true);
+    assert.equal(await store.claim(99), null);
+    await readers.leave(11);
+    await readers.join(12);
+    await readers.join(13);
+    const delivered = [], results = [];
+    const runner = () => runDue({
+        store: createPublications(db, 77, 7), readers, now: () => 110, active: () => true,
+        wait: async () => {}, report: assert.fail,
+        async deliver(id, notice) {
+            assert.equal(notice.photo, 'file_id');
+            delivered.push(id);
+            await readers.leave(id === 12 ? 13 : 12);
+        },
+        complete: async (job, failed) => results.push([job.sent, job.skipped, failed])
+    });
+    await Promise.all([runner(), runner(), runner()]);
+    assert.equal(delivered.length, 1);
+    assert.ok([12, 13].includes(delivered[0]));
+    assert.deepEqual(results, [[1, 1, 0]]);
+    assert.equal(await store.cancel('job1'), false);
+    const saved = await db.collection('Publications').findOne({ key: 'job1' });
+    assert.equal(saved.state, 'done');
+    assert.ok(!saved.ids && !saved.entry && saved.expires instanceof Date);
+});
+
+integration('a reclaimed publication skips the interrupted delivery and rejects a stale worker', async t => {
+    const { db } = await fixture(t);
+    const { createPublications, runDue } = require('../telegram/publications');
+    const store = createPublications(db, 777, 7);
+    await store.schedule({ key: 'job', due: 100, entry: { text: '公告', rows: [] } });
+    const old = await store.claim(100);
+    await store.change(old, { $set: { ids: [11, 12], next: 1 } }, 100);
+    assert.equal(await store.claim(101), null);
+    const sent = [];
+    let summary;
+    await runDue({
+        store, readers: { has: async () => true }, now: () => 130000, active: () => true,
+        wait: async () => {}, report: assert.fail, deliver: async id => sent.push(id),
+        complete: async (job, failed) => { summary = [job.sent, failed]; }
+    });
+    assert.deepEqual(sent, [12]);
+    assert.deepEqual(summary, [1, 1]);
+    await assert.rejects(store.change({ ...old, next: 2 }, { $set: { sent: 5 } }, 140000));
+});
+
+integration('Pixiv suggestions are durable and require author approval to enter the catalog or go out', async t => {
+    const { db } = await fixture(t);
+    const { createPublications } = require('../telegram/publications');
+    const { createReaders } = require('../telegram/readers');
+    const { createNotices } = require('../telegram/notices');
+    const store = createPublications(db, 777, 7);
+    const readers = createReaders(db.collection('Subscribers'));
+    await readers.join(22);
+    await store.prepare();
+    await store.configure('47');
+    const firstCheck = await store.claimCheck(100);
+    assert.equal(await store.claimCheck(102), null);
+    await store.disable();
+    await store.configure('47');
+    assert.equal(await store.checked(firstCheck, { seen: ['novel:13'] }), false);
+    let time = 100;
+    const messages = [], errors = [];
+    const all = { novels: { 13: null }, illusts: [], manga: [] };
+    const newBot = () => createNotices({
+        admin: 7, username: 'TestBot', store, readers, now: () => time, wait: async () => {}, report: e => errors.push(e),
+        request: async url => Response.json({ error: false, body: url.includes('/profile/all') ? all :
+            { works: { 14: { id: 14, userId: 47, title: '新章', xRestrict: 0 } } } }),
+        bot: {
+            async sendMessage(id, text, opts) {
+                const msg = { id, text, opts, message_id: messages.length + 1 };
+                messages.push(msg);
+                return msg;
+            },
+            async answerCallbackQuery() {}, async editMessageText() {}
+        }
+    });
+    const service = newBot();
+    await service.tick();
+    await service.drain();
+    all.novels[14] = null;
+    time += 900000;
+    const restarted = newBot();
+    await restarted.tick();
+    const pending = (await store.getWatch()).pending;
+    assert.equal(pending.length, 1);
+    const click = (data, id = 7, message_id = 1) => restarted.handle({ callback_query: {
+        id: 'click', from: { id }, data, message: { message_id, chat: { id, type: 'private' } }
+    } });
+    const key = pending[0].key;
+    await click('pv:save:' + key, 22);
+    assert.equal((await store.works(0)).length, 0);
+    await click('pv:save:' + key);
+    assert.equal((await store.works(0))[0].title, '新章');
+    await store.saveWork({ title: '新章', url: 'https://example.org/edited', description: '編輯過' }, time);
+    await click('pv:save:' + key);
+    assert.equal((await store.works(0))[0].description, '編輯過');
+    await click('pv:preview:' + key);
+    const preview = messages.at(-1);
+    assert.ok(messages.every(m => m.id === 7));
+    const send = preview.opts.reply_markup.inline_keyboard.flat().find(b => b.callback_data?.startsWith('send:'));
+    await click(send.callback_data, 7, preview.message_id);
+    await restarted.drain();
+    assert.deepEqual(errors, []);
+    assert.equal(messages.filter(m => m.id === 22).length, 1);
+    assert.deepEqual((await store.getWatch()).pending, []);
+    assert.equal(await store.removeWork('新章'), true);
+    assert.equal((await store.works(0)).length, 0);
+});

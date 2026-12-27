@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createNotices, notice } = require('../notices');
+const { createNotices } = require('../notices');
+const { notice } = require('../content');
 const { settings } = require('../index');
 
 function fixture(recipients = [11, 12], extra = {}) {
@@ -51,8 +52,8 @@ test('standalone settings require no Discord credentials and reject malformed au
 
 test('a reader follows the public link, presses start, and can leave or join again', async () => {
     const f = fixture([]);
-    await f.send(7, '/share');
-    assert.match(f.sent.at(-1).text, /https:\/\/t\.me\/ExampleBot\?start=updates/);
+    await f.send(7, '/menu');
+    assert.doesNotMatch(f.sent.at(-1).text, /t\.me|訂閱連結/);
     await f.send(20, '/start updates');
     const welcome = f.sent.at(-1);
     assert.match(welcome.text, /訂閱成功/);
@@ -151,10 +152,136 @@ test('a failed acknowledgement permits an unsubscribe but blocks a broadcast', a
     const preview = await f.preview();
     f.bot.answerCallbackQuery = async () => { throw Error('callback expired'); };
     await f.click(preview, action(preview));
+    await f.service.drain();
     assert.equal(f.sent.length, 2);
     assert.match(f.edits.at(-1).text, /沒有發送/);
     await f.click(f.sent[0], 'reader:stop', 11);
     assert.equal(f.ids.size, 0);
     assert.match(f.sent.at(-1).text, /已取消訂閱/);
     assert.equal(f.errors.length, 2);
+});
+
+test('reader feedback is explicit, private, rate limited and only accepts a reply to the right prompt', async () => {
+    let time = 0;
+    const f = fixture([11], { now: () => time });
+    await f.send(11, '/menu');
+    const welcome = f.sent.at(-1);
+    await f.click(welcome, action(welcome, 'feedback'), 11);
+    const prompt = f.sent.at(-1);
+    assert.ok(prompt.options.reply_markup.force_reply);
+    await f.send(11, 'private chat text');
+    const reply = id => f.service.handle({ message: {
+        chat: { id: 11, type: 'private' }, from: { id: 11, username: 'hidden' },
+        reply_to_message: { message_id: id }, text: '期待下集！'
+    } });
+    await reply(777);
+    assert.equal(f.sent.length, 2);
+    await reply(prompt.message_id);
+    await reply(prompt.message_id);
+    await f.send(11, '/feedback duplicate');
+    const forwarded = f.sent.filter(m => m.id === 7);
+    assert.equal(forwarded.length, 1);
+    assert.match(forwarded[0].text, /期待下集/);
+    assert.doesNotMatch(JSON.stringify(forwarded), /hidden|duplicate|private chat/);
+    time += 60000;
+    await f.send(11, '/feedback ' + '文'.repeat(1001));
+    await f.send(11, '/feedback 好看');
+    assert.equal(f.sent.filter(m => m.id === 7).length, 2);
+    await f.send(12, '/feedback 群組', 12, 'group');
+    assert.equal(f.sent.filter(m => m.id === 7).length, 2);
+});
+
+test('only the author can manage the paged catalog or the publication queue', async () => {
+    const books = Array.from({ length: 6 }, (_, i) => ({
+        title: '小說' + i, url: 'https://example.org/' + i, description: '簡介'
+    }));
+    const actions = [];
+    const store = {
+        works: async i => books.slice(i * 5),
+        saveWork: async entry => actions.push(entry),
+        removeWork: async title => actions.push(title),
+        scheduled: async () => { throw Error('unauthorized'); },
+        cancel: async () => { throw Error('unauthorized'); }
+    };
+    const f = fixture([], { store });
+    const command = '/work 新作\nhttps://example.org/link\n介紹';
+    for (const text of [command, '/unwork 新作', '/scheduled', '/pixiv 55', '/schedule 2099-01-01 12:00 標題']) {
+        await f.send(11, text);
+    }
+    await f.send(11, '/works');
+    const first = f.sent.at(-1);
+    assert.equal(buttons(first).filter(b => b.url).length, 5);
+    assert.doesNotMatch(first.text, /小說5/);
+    await f.click(first, 'jobs:0', 11);
+    await f.click(first, 'unschedule:' + 'f'.repeat(24), 11);
+    await f.click(first, action(first, 'works:1'), 11);
+    assert.match(f.sent.at(-1).text, /小說5/);
+    await f.send(7, '/work 測試\ntg://unsafe');
+    assert.equal(actions.length, 0);
+    await f.send(7, command);
+    await f.send(7, '/unwork 新作');
+    assert.deepEqual(actions, [{ title: '新作', url: 'https://example.org/link', description: '介紹' }, '新作']);
+});
+
+function sendPhoto(f, caption, fields = {}) {
+    return f.service.handle({ message: {
+        from: { id: 7 }, chat: { type: 'private', id: 7 }, caption,
+        photo: [{ file_id: 'small' }, { file_id: 'large_123' }], ...fields
+    } });
+}
+
+test('photo notices reuse a Telegram file ID, preview privately and edit the right caption', async () => {
+    const f = fixture([11]);
+    const photos = [], captions = [];
+    f.bot.sendPhoto = async (id, photo, options) => {
+        const row = { id, photo, options, message_id: photos.length + 1 };
+        photos.push(row);
+        return row;
+    };
+    f.bot.editMessageCaption = async text => captions.push(text);
+    await sendPhoto(f, '/announce ' + '甲'.repeat(901));
+    await sendPhoto(f, '/announce 相簿', { media_group_id: 'a' });
+    await sendPhoto(f, '/announce 不可使用', { from: { id: 11 }, chat: { type: 'private', id: 11 } });
+    assert.equal(photos.length, 0);
+    await sendPhoto(f, '/announce 新作封面\nhttps://example.org/chap');
+    assert.equal(photos.length, 1);
+    assert.match(photos[0].options.caption, /預覽/);
+    await f.click(photos[0], action(photos[0]));
+    await f.service.drain();
+    assert.deepEqual(photos.map(p => [p.id, p.photo]), [[7, 'large_123'], [11, 'large_123']]);
+    assert.doesNotMatch(photos[1].options.caption, /預覽/);
+    assert.equal(buttons(photos[1])[0].url, 'https://example.org/chap');
+    assert.match(captions[0], /成功 1/);
+});
+
+test('Taipei calendar validation and confirmation are required for scheduled text and photos', async () => {
+    let time = Date.UTC(2026, 11, 27, 2);
+    const jobs = [];
+    const f = fixture([], { store: {
+        schedule: async job => jobs.push(job),
+        scheduled: async () => jobs,
+        cancel: async key => jobs.splice(jobs.findIndex(j => j.key === key), 1).length > 0
+    }, now: () => time });
+    f.bot.sendPhoto = (id, _, options) => f.bot.sendMessage(id, options.caption, options);
+    f.bot.editMessageCaption = f.bot.editMessageText;
+    for (const date of ['2026-12-27 10:00', '2027-02-29 19:00', '2027-01-01 24:00', '2027-01-01 22:62']) {
+        await f.send(7, '/schedule ' + date + ' 新作');
+        assert.match(f.sent.at(-1).text, /請指定未來/);
+    }
+    await f.send(7, '/schedule 2026-12-27 10:01 即將逾時');
+    const expired = f.sent.at(-1);
+    time += 61000;
+    await f.click(expired, action(expired));
+    assert.equal(jobs.length, 0);
+    await sendPhoto(f, '/schedule 2027-01-01 00:00\n跨年更新');
+    const preview = f.sent.at(-1);
+    await Promise.all([f.click(preview, action(preview)), f.click(preview, action(preview))]);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].due, Date.UTC(2026, 11, 31, 16));
+    assert.equal(jobs[0].entry.photo, 'large_123');
+    await f.send(7, '/scheduled');
+    const list = f.sent.at(-1);
+    assert.match(list.text, /跨年更新/);
+    await f.click(list, action(list, 'unschedule:'));
+    assert.equal(jobs.length, 0);
 });

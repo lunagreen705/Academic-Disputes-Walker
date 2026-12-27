@@ -25,7 +25,7 @@ function runner(actions) {
         output: { log: (...args) => messages.push(args.join(' ')), warn: text => messages.push(text) },
         signal: stop.signal, now: () => time, connect: async () => {}, health, bot,
         sleep: async ms => { waits.push(ms); time += ms; }, log: () => {},
-        create: () => ({ link: 'fixture', handle: async update => { processed.push(update.update_id); }, drain: async () => {} })
+        create: () => ({ handle: async update => { processed.push(update.update_id); }, drain: async () => {} })
     });
     return { stop, health, processed, called, waits, messages, run };
 }
@@ -36,7 +36,7 @@ test('single receiver keeps offsets across timeouts, respects rate limits, reset
     const r = runner([[22], timeout, timeout, [22, 23], timeout, error(429, 'slow', 70)]);
     await r.run();
     assert.deepEqual(r.processed, [22, 23]);
-    assert.deepEqual(r.messages, ['[作品通知] 讀者訂閱連結 fixture']);
+    assert.deepEqual(r.messages, ['[作品通知] 已連接 Telegram']);
     assert.deepEqual(r.called.map(x => x.offset), [0, 23, 23, 23, 24, 24, 24]);
     assert.deepEqual(r.waits, [5000, 10000, 5000, 70000]);
     assert.ok(r.called.every(x => x.allowed_updates.join(',') === 'message,callback_query'));

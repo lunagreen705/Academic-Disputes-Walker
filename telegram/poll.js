@@ -24,8 +24,8 @@ async function poll({
                     await connect();
                     const me = await bot.getMe();
                     if (!me.is_bot || !/^[a-z0-9_]{5,32}$/i.test(me.username || '')) throw Error('Missing bot identity');
-                    service = create(me.username);
-                    output.log('[作品通知] 讀者訂閱連結', service.link);
+                    service = await create(me.username, me.id);
+                    output.log('[作品通知] 已連接 Telegram');
                 }
                 const updates = await bot.getUpdates({ timeout: 20, offset, allowed_updates: ['message', 'callback_query'] });
                 health.state = 'ready';
@@ -45,6 +45,8 @@ async function poll({
                     }
                     offset = update.update_id + 1;
                 }
+                // Apply pending reader opt-outs before starting overdue publications.
+                if (!signal.aborted && updates.length < 100) service.ready?.();
             } catch (error) {
                 if (signal.aborted) break;
                 log(error);

@@ -22,7 +22,7 @@
 | `BOT_STATE_DIR`、`MORNING_REWARD_DIR`、`TRPG_PENDING_DIR` | 提醒與事件、簽到補發、團錄補寫。詳見[檔案清單](DATABASE.md) |
 | `BASE_AFFECTION_FILE` | 已核對且存在的私有好感度 JSON 絕對路徑。指定後停止舊好感度的 GitHub 寫回 |
 | `BASE_ECONOMY`、`BASE_DRAW_COST`、`BASE_DRAW_PAUSED` | 預設 `0`、`1`、`0`。切換流程見下節。正式環境維持 `INVENTORY_TEST_GRANT=false` |
-| `TG_TOKEN`、`TG_ADMIN_ID`、`TG_MONGODB_URI` | 僅供獨立的 Telegram 服務使用，見[設定範本](../telegram/.env.example) |
+| `TG_TOKEN`、`TG_ADMIN_ID`、`TG_MONGODB_URI`、選填 `TG_PIXIV_FEED_URL` | 僅供獨立的 Telegram 服務使用，見[設定範本](../telegram/.env.example) |
 | `OPS_ALERT_CHANNEL_ID`、`OPS_ADMIN_TOKEN` | 私有維運頻道和網頁管理權杖，可分別啟用，空白則關閉對應功能 |
 | `BACKUP_DIR`、`BACKUP_KEY_HEX` | 兩項都設定才排程，每天台北時間 03:00。`RESTORE_MONGODB_URI`、`RESTORE_DIR` 只在還原工作站使用 |
 | `GEMINI_API_KEY`、`GEMINI_CHAT_MODEL` | 對話及晚安事件。調整模型前請在測試頻道確認輸出與配額 |
@@ -73,6 +73,6 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 
 ## Telegram 讀者訂閱驗收
 
-只在測試 Bot 和隔離名單驗收。作者私訊 `/share`，讀者開啟連結並按「開始」，再用 `/menu` 核對狀態。作者用 `/count` 查人數，透過 `/announce` 預覽並確認章節通知。讀者可按「取消訂閱」或用 `/stop` 退訂。
+只在測試 Bot 和隔離名單驗收。讀者直接開啟 Bot 連結並按「開始」，再用 `/menu` 核對狀態。作者用 `/count` 查人數，透過 `/announce` 預覽並確認章節通知。讀者可按「取消訂閱」或用 `/stop` 退訂。
 
 **舊版 `/announce` 直接廣播。** 切換前先核對版本並停止舊輪詢程序。Discord 的 `/系統狀態` 不管理獨立的讀者通知。

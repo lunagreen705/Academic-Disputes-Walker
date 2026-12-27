@@ -13,7 +13,7 @@
 
 - `/背包 圖鑑`、`/背包 成就` 和 `/背包 回收` 使用自己的收藏。公開清單只有本人能翻頁，約一分鐘後刪除。回收會永久消耗物品，需本人再確認一次。
 - `/draw` 的異常物品與隨機稱號可選擇消耗好感度。預設關閉，啟用前請先讀[帳本切換與遊戲規則](docs/DATABASE.md)，備份並核對舊帳本。其他牌堆與早安任務維持免費。
-- [Telegram 作品更新通知](telegram/README.md) 獨立啟動。讀者按「開始」訂閱，作者私訊 `/share` 取得連結、`/announce` 預覽後確認發送。
+- [Telegram 作品更新通知](telegram/README.md) 獨立啟動。讀者按「開始」訂閱，透過 `/works` 看作品或 `/feedback` 寫給作者。作者可預覽文字與圖片公告、預約發布並追蹤 Pixiv。
 - 維運人員可用 `/系統狀態` 查看 Discord 服務。網頁後台及每日備份需分別設定。
 
 ## 專案介紹
@@ -88,10 +88,11 @@ Academic-Disputes-Walker/
 git clone https://github.com/lunagreen705/Academic-Disputes-Walker.git
 cd Academic-Disputes-Walker
 npm ci
+npm ci --prefix telegram
 npm run verify
 ```
 
-部署時請使用 `npm ci` 依照 `package-lock.json` 安裝。更新套件後一起提交套件清單和鎖檔，並在乾淨環境執行 `npm ci --engine-strict`、`npm run verify` 和 `npm audit`。
+兩個程式各自安裝依賴，完整驗證需安裝兩份。部署時請使用 `npm ci` 依照 `package-lock.json` 安裝。更新套件後一起提交套件清單和鎖檔，並在乾淨環境執行 `npm ci --engine-strict`、`npm run verify` 和 `npm audit`。
 
 `npm run verify` 會執行離線測試並在 `data/runtime` 建置團錄畫布及人物卡。這些檢查不需要正式憑證。只想測試程式時可用 `npm test`。
 
