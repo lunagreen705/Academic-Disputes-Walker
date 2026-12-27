@@ -62,8 +62,9 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
     }
     const services = new Map();
     const jobs = new Map();
+    let closed = false;
     const events = [];
-    const alerts = new Map();
+    const alerts = new Map(), notifications = new Set();
     const windowMs = 86400000;
     function mark(name, state, code = '') {
         const before = services.get(name);
@@ -75,11 +76,13 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
         const event = { name, time: now(), state: recovered ? '已恢復' : state, code };
         events.unshift(event);
         events.length = Math.min(events.length, 200);
-        if (!notify) return;
+        if (!notify || closed) return;
         const key = name + state;
         if (now() - (alerts.get(key) ?? -Infinity) >= 600000) {
             alerts.set(key, now());
-            Promise.resolve().then(() => notify(event)).catch(() => console.warn('[ OPS ] 通知未送達'));
+            const task = Promise.resolve().then(() => notify(event)).catch(() => console.warn('[ OPS ] 通知未送達'));
+            notifications.add(task);
+            task.then(() => notifications.delete(task));
         }
     }
     function fail(name, error) {
@@ -88,11 +91,13 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
 
     // Each service has exactly one active check. Handlers must be safe to retry.
     function watch(name, check, interval = 60000) {
+        if (closed) return Promise.resolve(false);
         if (jobs.has(name)) return jobs.get(name).run();
         const job = { failures: 0 };
         jobs.set(name, job);
         mark(name, '檢查中');
         job.run = () => {
+            if (closed) return Promise.resolve(false);
             if (job.running) return job.running;
             if (job.blockedUntil > now()) return Promise.resolve(false);
             clearTimeout(job.timer);
@@ -142,10 +147,13 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
         };
     }
     return { watch, fail, mark, retry, snapshot, measure, close() {
+        closed = true;
         clearInterval(sample);
         loop.disable();
         for (const job of jobs.values()) clearTimeout(job.timer);
+        const pending = Array.from(jobs.values(), job => job.running);
         jobs.clear();
+        return Promise.allSettled([...pending, ...notifications]);
     } };
 }
 

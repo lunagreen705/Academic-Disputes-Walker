@@ -192,7 +192,7 @@ async function play(client, interaction, lang) {
                 const filter = (i) => i.user.id === interaction.user.id;
                 const collector = reply.createMessageComponentCollector({ filter, time: 60000, max: 1 });
 
-                collector.on('collect', async (i) => {
+                const select = async i => {
                     try {
                         await i.deferUpdate().catch(() => {});
                         const selectedIndex = parseInt(i.values[0]);
@@ -223,10 +223,11 @@ async function play(client, interaction, lang) {
                             embeds: [], components: []
                         }).catch(() => {});
                     }
-                });
+                };
+                collector.on('collect', i => client.lifecycle ? client.lifecycle.run(() => select(i)) : select(i));
 
                 collector.on('end', async (collected, reason) => {
-                    if (reason === 'time' && collected.size === 0) {
+                    if (!client.lifecycle?.stopping && reason === 'time' && collected.size === 0) {
                         await reply.delete().catch(() => {});
                     }
                 });

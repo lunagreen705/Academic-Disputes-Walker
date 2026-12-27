@@ -6,6 +6,7 @@ const colors = require('../../UI/colors/colors');
 
 const mongoURI = process.env.mongodbUri || config.mongodbUri; // 從環境變數或本地設定檔獲取 MongoDB URI
 let client; // MongoDB 連線客戶端實例
+let closing;
 
 // --- 音樂功能相關變數 ---
 let musicDb;
@@ -33,6 +34,7 @@ let googleTokensCollection;
  * 如果 MongoDB URI 未定義或連接失敗，將發出警告並允許應用程式繼續運行（不帶資料庫功能）。
  */
 async function connectToDatabase() {
+    if (closing) throw Error('MongoDB 已停止');
     if (!mongoURI) {
         console.warn("\x1b[33m[ WARNING ]\x1b[0m MongoDB URI is not defined in the configuration. Please set 'mongodbUri' in your .env file or config.js.");
         return;
@@ -73,7 +75,9 @@ async function connectToDatabase() {
     } catch (err) {
         console.warn("\x1b[33m[ WARNING ]\x1b[0m Could not connect to MongoDB. Continuing without database functionality.");
         console.error("MongoDB Connection Error:", err.code || err.name);
+        const failed = client;
         client = null;
+        await failed?.close().catch(() => {});
     }
 }
 
@@ -83,6 +87,7 @@ async function connectToDatabase() {
  * @returns {Object} 包含所有集合的物件
  */
 function getCollections() {
+    if (closing) throw Error('MongoDB 已停止');
     if (!playlistCollection || !autoplayCollection || !cocCharacterCollection || !trpgSessionLogCollection || !googleTokensCollection || !trpgLogStateCollection || !trpgLogEntryCollection) {
         throw new Error("❌ One or more collections not initialized. Did you forget to call connectToDatabase() or did the connection fail?");
     }
@@ -104,6 +109,7 @@ function getCollections() {
 }
 
 function getBaseStorage() {
+    if (closing) throw Error('MongoDB 已停止');
     // 啟動連線失敗時，讓下一次背包操作透過 MongoClient 重新連線。
     if (!client && mongoURI) client = new MongoClient(mongoURI, { serverSelectionTimeoutMS: 8000 });
     if (!client) {
@@ -136,7 +142,13 @@ async function ping() {
     await client.db('Academic-Disputes-base').command({ ping: 1 }, { timeoutMS: 8000 });
 }
 
+function close() {
+    closing ??= Promise.resolve().then(() => client?.close());
+    return closing;
+}
+
 module.exports = {
+    close,
     ping,
     ensureRuntime,
     connectToDatabase,

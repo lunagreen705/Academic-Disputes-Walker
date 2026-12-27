@@ -261,3 +261,21 @@ test('a rejected handshake cools only the affected node and ready clears the pen
     riffy.drop(b, 401);
     assert.equal(b.reconnectTimeout, 900000);
 });
+
+test('shutdown retires connected and reconnecting nodes without initiating another transfer', async t => {
+    const [riffy, a, b] = offline(t);
+    ready(a);
+    ready(b);
+    b.close(1006);
+    assert.ok(b.reconnectAttempt);
+    let terminated = 0;
+    a.ws = { removeAllListeners() {}, terminate() { terminated++; } };
+    const done = riffy.shutdown();
+    assert.equal(done, riffy.shutdown());
+    await done;
+    assert.equal(terminated, 1);
+    assert.equal(b.reconnectAttempt, null);
+    assert.equal(riffy.nodeMap.size, 0);
+    assert.equal(riffy.readyNodes.size, 0);
+    assert.equal(riffy.players.size, 0);
+});

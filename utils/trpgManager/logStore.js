@@ -341,7 +341,11 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
         return rules.get(scope.guildId + ':' + scope.channelId) || 'original';
     }
 
-    return { append, command, retryAll, start, ruleFor, close: () => clearInterval(timer) };
+    async function drain() {
+        await loading;
+        while (queues.size) await Promise.allSettled([...queues.values()]);
+    }
+    return { append, command, retryAll, start, ruleFor, drain, close: () => clearInterval(timer) };
 }
 
 module.exports = { createLogStore, LogError };

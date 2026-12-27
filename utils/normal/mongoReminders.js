@@ -1,6 +1,6 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { createReminders } = require('./reminders');
+const { createReminders, settleWrites } = require('./reminders');
 
 const key = task => 'dm:' + task.userId + ':' + task.id;
 const record = task => ({ _id: key(task), task, kind: 'dm', revision: randomUUID(), until: 0 });
@@ -77,7 +77,14 @@ async function openReminders(rows, send, now = Date.now) {
         list: () => Array.from(tasks.values(), row => ({ ...row.task })),
         async tick() {
             const at = now();
-            await Promise.all([...tasks.values()].filter(row => due(row, at)).map(run));
+            await settleWrites([...tasks.values()].filter(row => due(row, at)).map(run));
+        },
+        async flush() {
+            // Never take new leases or send another DM during shutdown.
+            await settleWrites([...receipts].map(async ([id, { lock, next }]) => {
+                await save(id, lock, next);
+                receipts.delete(id);
+            }));
         },
         upsert: task => edit(task, false),
         remove: (id, userId) => edit({ id, userId }, true)

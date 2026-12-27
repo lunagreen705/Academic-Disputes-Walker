@@ -9,7 +9,7 @@ const directory = process.env.MORNING_REWARD_DIR || path.join(__dirname, '../../
 const file = path.join(directory, 'morning-pending.json');
 const active = new Set();
 let pending;
-let timer;
+let timer, running;
 const mongo = process.env.BOT_STATE_STORAGE === 'mongo';
 function profiles() { return require('../db/mongodb').getBaseStorage().profiles; }
 
@@ -89,21 +89,30 @@ async function retryPending() {
     if (mongo) {
         await require('../db/mongodb').ensureRuntime();
         const rows = profiles().find({ 'pendingMorning.0': { $exists: true } }, { projection: { _id: 1 } });
-        for await (const row of rows) await deliver(row._id);
+        for await (const row of rows) {
+            if (!timer) break;
+            await deliver(row._id);
+        }
         return;
     }
     const users = new Set(read().map(x => x.userId));
-    for (const userId of users) await deliver(userId);
+    for (const userId of users) {
+        if (!timer) break;
+        await deliver(userId);
+    }
 }
 
 function startRetries() {
     if (timer) return;
     const run = async () => {
         try {
-            await retryPending();
+            running = retryPending();
+            await running;
         } catch (error) {
             console.error('[ MORNING ] 無法讀取待發紀錄', error.message);
         }
+        running = null;
+        if (!timer) return;
         timer = setTimeout(run, 5 * 60_000);
         timer.unref();
     };
@@ -111,4 +120,10 @@ function startRetries() {
     timer.unref();
 }
 
-module.exports = { reserve, deliver, startRetries };
+function stopRetries() {
+    clearTimeout(timer);
+    timer = null;
+    return running;
+}
+
+module.exports = { reserve, deliver, startRetries, stopRetries };

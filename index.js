@@ -1,2 +1,3 @@
-require("./bot.js");
-
+'use strict';
+const { bindProcess } = require('./utils/ops/lifecycle');
+bindProcess(require('./bot.js'));

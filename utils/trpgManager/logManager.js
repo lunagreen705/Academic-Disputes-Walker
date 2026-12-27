@@ -259,4 +259,7 @@ function recordMessage(message) {
     return record(message, async () => ({ ...entry, ...await capture(files) }));
 }
 
-module.exports = { initialize, installRoutes, getEditorURL: () => editorURL, getEditorAuth: () => characterAuth, handleLogCommand, channelRule, recordMessage, recordRoll: record };
+module.exports = {
+    stopRetries: () => store?.close(),
+    drain: () => store?.drain(),
+    initialize, installRoutes, getEditorURL: () => editorURL, getEditorAuth: () => characterAuth, handleLogCommand, channelRule, recordMessage, recordRoll: record };

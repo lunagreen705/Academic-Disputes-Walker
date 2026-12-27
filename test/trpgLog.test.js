@@ -1089,3 +1089,20 @@ test('idle channel misses are bounded, expire and cannot hide the first message 
     await store.append(b, chat('retry'));
     assert.equal(db.trpgLogEntryCollection.rows.length, 1);
 });
+
+test('log drain waits for a delayed attachment and the message queued behind it', async () => {
+    const db = database();
+    const store = storeModule.createLogStore(db);
+    await store.command(a, 'new', 'test');
+    let release, finished = false;
+    const first = store.append(a, () => new Promise(resolve => { release = resolve; }));
+    const next = store.append(a, chat('next'));
+    store.close();
+    const drained = store.drain().then(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    release(chat('first'));
+    await drained;
+    assert.equal(db.trpgLogEntryCollection.rows.length, 2);
+    await Promise.all([first, next]);
+});

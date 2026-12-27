@@ -18,7 +18,7 @@ const GH_AUTOTASKS_PATH = 'data/normal/task/autotasks.json';
 
 const PERSONALTASKS_FILE_LOCAL = path.join(__dirname, '../../data/normal/task/personaltasks.json');
 const state = require('../runtimeState');
-const { createReminders } = require('./reminders');
+const { createReminders, settleWrites } = require('./reminders');
 
 let autoTasksConfig = [];
 let reminders;
@@ -163,12 +163,15 @@ function loadPersonal() {
         ? JSON.parse(fs.readFileSync(PERSONALTASKS_FILE_LOCAL, 'utf8')) : [];
 }
 
+async function stopScheduler() {
+    const jobs = activeCronTasks.splice(0);
+    await settleWrites(jobs.map(async job => job.destroy ? job.destroy() : job.stop()));
+}
+
 async function initializeScheduler(client, actions) {
-    for (const job of activeCronTasks) {
-        if (job.destroy) await job.destroy();
-        else await job.stop();
-    }
-    activeCronTasks = [];
+    await stopScheduler();
+    const guard = work => () => client.lifecycle ? client.lifecycle.run(work) : work();
+    if (client.lifecycle?.stopping) return;
     try {
         const send = task => actions.sendDirectMessage(task, client);
         if (process.env.BOT_STATE_STORAGE === 'mongo') {
@@ -181,12 +184,13 @@ async function initializeScheduler(client, actions) {
             reminders = createReminders(initial, save, send);
             if (initial.some(t => t.nextAt == null)) save(reminders.list());
         }
-        const tick = () => reminders.tick()
+        if (client.lifecycle?.stopping) return;
+        const tick = guard(() => reminders.tick()
             .then(() => client.ops?.mark('私人提醒', '正常'))
             .catch(err => {
                 client.ops?.fail('私人提醒', err);
                 console.error('[TASK] 無法更新提醒狀態', err.code || err.name);
-            });
+            }));
         activeCronTasks.push(cron.schedule('*/15 * * * * *', tick));
         void tick();
         client.ops?.mark('私人提醒', '正常');
@@ -198,6 +202,7 @@ async function initializeScheduler(client, actions) {
 
     // Only shared, non-personal schedules are read from GitHub.
     const remote = await fetchFromGitHub(GH_AUTOTASKS_PATH);
+    if (client.lifecycle?.stopping) return;
     try {
         autoTasksConfig = remote.content ? JSON.parse(remote.content) : null;
     } catch { autoTasksConfig = null; }
@@ -213,7 +218,7 @@ async function initializeScheduler(client, actions) {
                 if (!channel?.guild || !channel.isTextBased()) throw new Error('無效的推播頻道');
                 await channel.send(payload);
             });
-            const run = () => poll().catch(err => console.error('[RAIN] 無法更新警特報', err.code || err.name));
+            const run = guard(() => poll().catch(err => console.error('[RAIN] 無法更新警特報', err.code || err.name)));
             activeCronTasks.push(cron.schedule('*/5 * * * *', run));
             void run();
         }
@@ -221,10 +226,10 @@ async function initializeScheduler(client, actions) {
     for (const task of autoTasksConfig) {
         if (!task.enabled || !['affectionLeaderboardPush', 'weatherAirQualityPush'].includes(task.action)) continue;
         try {
-            activeCronTasks.push(cron.schedule(task.cronExpression, async () => {
+            activeCronTasks.push(cron.schedule(task.cronExpression, guard(async () => {
                 try { await actions[task.action](task, client); client.ops?.mark(task.action, '正常'); }
                 catch (error) { client.ops?.fail(task.action, error); console.error('[SCHEDULER] 自動任務執行失敗', error.name); }
-            }, { timezone: task.timezone || 'Asia/Taipei', noOverlap: true }));
+            }), { timezone: task.timezone || 'Asia/Taipei', noOverlap: true }));
         } catch (error) {
             console.error('[SCHEDULER] 自動排程格式錯誤', error.message);
         }
@@ -268,6 +273,7 @@ function deleteTask(client, actions, id, userId) {
 }
 
 module.exports = {
+    stopScheduler, flushReminders: () => reminders?.flush(),
     initializeScheduler, getAllTasks, getTask, getTasksByUserId, addOrUpdateTask, deleteTask,
     postAffectionLeaderboard, postWeatherAndAirQuality
 };

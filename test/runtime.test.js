@@ -70,12 +70,12 @@ test('command definitions retain nested options and unchanged activity sends not
 test('two guilds playing the same URI receive their own cards and release their controls', async () => {
     const { requesters } = require('../commands/music/play');
     assert.ok(requesters instanceof WeakMap);
-    const { initializePlayer } = load('../utils/music/player', {
+    const { initializePlayer, closePlayer } = load('../utils/music/player', {
         './lavalink.js': { MusicRiffy: EventEmitter },
         musicard: { Dynamic: async options => Buffer.from(options.name) }
     });
     const channels = new Map(), sent = new Map(), stopped = [];
-    const client = { channels: { cache: channels } };
+    const client = { channels: { cache: channels }, lifecycle: require('../utils/ops/lifecycle').createLifecycle() };
     initializePlayer(client);
     async function run(id) {
         const track = { info: { title: id, uri: 'https://example.org/shared', length: 50000,
@@ -90,10 +90,15 @@ test('two guilds playing the same URI receive their own cards and release their 
         await client.riffy.listeners('trackStart')[0](player, track);
         assert.equal(sent.get(id).files[0].attachment.toString(), id);
         assert.ok(sent.get(id).embeds[0].data.description.includes('user-' + id));
-        await client.riffy.listeners('playerDisconnect')[0](player);
+        if (id !== 'third') await client.riffy.listeners('playerDisconnect')[0](player);
     }
     await Promise.all([run('first'), run('second')]);
     assert.deepEqual(stopped.sort(), ['first', 'second']);
+    await run('third');
+    await client.lifecycle.shutdown();
+    await closePlayer(client);
+    await closePlayer(client);
+    assert.deepEqual(stopped, ['first', 'second', 'third']);
 });
 
 test('concurrent legacy writes use one file snapshot and publish the latest complete state', async () => {
@@ -164,4 +169,73 @@ test('library coalesces concurrent queries and evicts older distinct searches', 
     for (let k = 0; k < 128; k++) await query('term-' + k);
     await query('same');
     assert.equal(calls, 130);
+});
+
+test('legacy shutdown waits for atomic rename and the queued remote snapshot, exposing a failed sync', async () => {
+    let rename, publish, done = false, snapshot;
+    const manager = load('../utils/entertainment/affectionManager', {
+        fs: { existsSync: () => true, readFileSync: () => '{}', promises: {
+            async writeFile() {},
+            rename: () => new Promise(resolve => { rename = resolve; })
+        } }
+    }, {
+        process: { env: { GH_TOKEN: 'fixture', GH_USERNAME: 'user', GH_REPO: 'repo' } }, AbortSignal, Buffer,
+        fetch: async (_, options) => {
+            if (options.method !== 'PUT') return { ok: false, status: 404 };
+            snapshot = JSON.parse(Buffer.from(JSON.parse(options.body).content, 'base64'));
+            return new Promise(resolve => { publish = resolve; });
+        }
+    });
+    const write = manager.addAffection('alice', 1, '2026-12-27');
+    const flushed = manager.flush().finally(() => { done = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(done, false);
+    assert.equal(publish, undefined);
+    rename();
+    await write;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(snapshot.alice.affection, 1);
+    assert.equal(done, false);
+    publish({ ok: false, status: 503 });
+    await assert.rejects(flushed, { code: 'EWRITE' });
+});
+
+test('the Discord entry point drains a pending event with an unavailable music module', async () => {
+    let client, release;
+    const steps = [];
+    const { createMonitor } = require('../utils/ops/monitor');
+    class Client extends EventEmitter {
+        constructor() { super(); client = this; this.user = { id: 'bot' }; }
+        login() { steps.push('login'); this.emit('clientReady'); }
+        destroy() { steps.push('discord'); }
+    }
+    const filename = path.join(__dirname, '../events/messageCreate.js');
+    const life = load('../bot', {
+        'discord.js': { Client, GatewayIntentBits: {}, Collection: Map },
+        fs: { readdir(_, done) { done(null, ['messageCreate.js']); }, readdirSync: () => [] },
+        [filename]: async () => {
+            steps.push('received');
+            await new Promise(resolve => { release = resolve; });
+            steps.push('written');
+        },
+        dotenv: { config() {} }, express: () => ({}), googleapis: {},
+        './config.js': { commandsDir: 'commands' }, './utils/auth/oauth2.js': {},
+        './utils/ops/services': { install: createMonitor, start: () => steps.push('start') },
+        './utils/db/mongodb': { close: () => steps.push('db') },
+        './utils/music/player.js': { initializePlayer() { throw Error('offline'); }, closePlayer() {} },
+        './utils/entertainment/affectionManager': { flush: () => steps.push('balances') },
+        './utils/entertainment/morningRewards': { startRetries() {}, stopRetries() {} },
+        './utils/trpgManager/logManager.js': { stopRetries() {}, drain: () => steps.push('logs') },
+        './utils/normal/schedulerManager': { initializeScheduler() {}, stopScheduler() {}, flushReminders() {} }
+    }, { console: { log() {}, error() {}, warn() {} } });
+    await new Promise(resolve => setImmediate(resolve));
+    client.emit('messageCreate');
+    await new Promise(resolve => setImmediate(resolve));
+    const stopped = life.shutdown();
+    client.emit('messageCreate');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(steps, ['login', 'start', 'received']);
+    release();
+    assert.deepEqual(await stopped, []);
+    assert.deepEqual(steps.slice(3), ['written', 'balances', 'logs', 'discord', 'db']);
 });

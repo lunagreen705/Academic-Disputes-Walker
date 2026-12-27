@@ -366,7 +366,13 @@ integration('a reminder checkpoint timeout retries only the database receipt', a
     await worker.upsert({ id: 'receipt', userId: alice, enabled: true, action: 'sendDirectMessage',
         nextAt: 42, occurrence_count: 1 });
     await assert.rejects(worker.tick(), /timeout/);
-    await Promise.all([worker.tick(), worker.tick()]);
+    await worker.upsert({ id: 'next', userId: alice, enabled: true, action: 'sendDirectMessage',
+        nextAt: 43, occurrence_count: 1 });
+    await worker.flush();
+    await worker.flush();
     assert.equal(sends, 1);
+    assert.deepEqual((await open()).list().map(row => row.id), ['next']);
+    await Promise.all([worker.tick(), worker.tick()]);
+    assert.equal(sends, 2);
     assert.equal((await open()).list().length, 0);
 });

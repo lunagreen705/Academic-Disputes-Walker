@@ -38,19 +38,21 @@ try {
 // local durability. GitHub propagation has its own ordered, bounded queue.
 function latest(write) {
     let active = Promise.resolve(), queued;
-    return value => {
+    function enqueue(value) {
         if (queued) {
             queued.value = value;
             return queued.done;
         }
         const next = queued = { value };
-        next.done = active.then(() => {
+        next.done = active.catch(() => {}).then(() => {
             queued = undefined;
             return write(next.value);
         });
-        active = next.done.catch(() => {});
+        active = next.done;
         return next.done;
-    };
+    }
+    enqueue.drain = () => active;
+    return enqueue;
 }
 const publish = latest(pushToGitHub);
 const persist = latest(async () => {
@@ -92,11 +94,10 @@ async function pushToGitHub(content) {
             currentSha     = fileData.sha;
             remoteContent  = Buffer.from(fileData.content, 'base64').toString('utf8');
         } else if (res.status !== 404) {
-            throw new Error(await res.text());
+            throw Object.assign(Error('GitHub 同步失敗'), { status: res.status });
         }
     } catch (err) {
-        console.error('[AFFECTION MANAGER] ❌ 擷取 GitHub 資料失敗：', err.message);
-        return;
+        throw Object.assign(Error('GitHub read', { cause: err }), { code: 'EREAD' });
     }
 
     let final = content;
@@ -107,8 +108,7 @@ async function pushToGitHub(content) {
             const localData  = JSON.parse(content);
             final = JSON.stringify({ ...remoteData, ...localData }, null, 2);
         } catch (err) {
-            console.error('[AFFECTION MANAGER] ❌ 合併資料時發生錯誤：', err.message);
-            return;
+            throw Object.assign(Error('GitHub merge', { cause: err }), { code: 'EMERGE' });
         }
     }
 
@@ -130,11 +130,11 @@ async function pushToGitHub(content) {
             body,
         });
 
-        if (!res.ok) throw new Error(await res.text());
+        if (!res.ok) throw Object.assign(Error('GitHub 同步失敗'), { status: res.status });
 
         console.log('[AFFECTION MANAGER] 🚀 好感度資料已成功同步至 GitHub。');
     } catch (err) {
-        console.error('[AFFECTION MANAGER] ❌ 推送至 GitHub 失敗：', err.message);
+        throw Object.assign(Error('GitHub write', { cause: err }), { code: 'EWRITE' });
     }
 }
 
@@ -307,6 +307,10 @@ async function getAffectionLeaderboard(limit) {
 module.exports = {
     legacyProfile,
     saveData,
+    async flush() {
+        try { await persist.drain(); }
+        finally { await publish.drain(); }
+    },
     getTodayDateStr,
     hasGreetedToday,
     getGreetCount,

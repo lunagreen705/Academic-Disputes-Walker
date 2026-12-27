@@ -173,10 +173,11 @@ test('failed queue write never marks the day as already greeted', async t => {
 });
 
 test('base storage can retry when MongoDB was unavailable at boot', async () => {
-    let instances = 0;
+    let instances = 0, closes = 0;
     class MongoClient {
         constructor() { instances++; }
         async connect() { throw Error('unavailable'); }
+        async close() { closes++; }
         db() { return { collection: name => name }; }
     }
     const db = load('utils/db/mongodb.js', { mongodb: { MongoClient }, dotenv: { config() {} },
@@ -185,6 +186,11 @@ test('base storage can retry when MongoDB was unavailable at boot', async () => 
     assert.equal(db.getBaseStorage().profiles, 'Profiles');
     assert.equal(db.getBaseStorage().trades, 'Trades');
     assert.equal(instances, 2);
+    assert.equal(closes, 1);
+    await Promise.all([db.close(), db.close()]);
+    assert.equal(closes, 2);
+    assert.throws(() => db.getBaseStorage(), /已停止/);
+    await assert.rejects(db.connectToDatabase(), /已停止/);
 });
 
 test('MongoDB driver reuses the client and supports the base session API offline', async t => {

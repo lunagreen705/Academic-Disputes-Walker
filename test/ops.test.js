@@ -154,3 +154,22 @@ test('runtime timings have bounded samples and never retain request or error bod
     assert.equal(result.timings[0].errors, 1);
     assert.doesNotMatch(JSON.stringify(result), /private|sensitive/);
 });
+
+test('monitor waits for accepted probes and notifications without rescheduling', async () => {
+    let releaseProbe, releaseAlert, closed = false, timers = 0;
+    const monitor = createMonitor(client, {
+        schedule: () => { timers++; return {}; },
+        notify: () => new Promise(resolve => { releaseAlert = resolve; })
+    });
+    const active = monitor.watch('test', () => new Promise(resolve => { releaseProbe = resolve; }));
+    monitor.fail('other', Error());
+    const stop = monitor.close().then(() => { closed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    releaseProbe();
+    await active;
+    assert.equal(closed, false);
+    releaseAlert();
+    await stop;
+    assert.equal(timers, 0);
+    assert.equal(await monitor.watch('late', () => assert.fail()), false);
+});

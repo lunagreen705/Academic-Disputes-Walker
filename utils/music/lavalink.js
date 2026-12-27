@@ -79,6 +79,7 @@ class MusicRiffy extends Riffy {
                 || [401, 403].includes(error?.status)) node.denied = true;
         });
         this.on('nodeConnect', node => {
+            if (this.closedTask) return;
             node.denied = false;
             clearTimeout(node.handshakeTimer);
             node.lastStats = node.readySince = Date.now();
@@ -121,7 +122,31 @@ class MusicRiffy extends Riffy {
         this.healthTimer.unref();
     }
 
+    shutdown() {
+        if (this.closedTask) return this.closedTask;
+        this.closedTask = Promise.allSettled([...this.transfers.values()]);
+        clearInterval(this.healthTimer);
+        this.pending.clear();
+        this.readyNodes.clear();
+        for (const node of [...this.nodeMap.values()]) {
+            clearTimeout(node.handshakeTimer);
+            clearTimeout(node.reconnectAttempt);
+            // Detach Riffy's close handler before terminating a CONNECTING socket.
+            // ws may still emit an asynchronous error during cancellation.
+            const socket = node.ws;
+            node.ws = null;
+            node.connected = false;
+            node.destroy(true);
+            socket?.removeAllListeners();
+            socket?.on?.('error', () => {});
+            socket?.terminate?.();
+        }
+        this.players.clear();
+        return this.closedTask;
+    }
+
     watchHandshake(node) {
+        if (this.closedTask) return;
         clearTimeout(node.handshakeTimer);
         node.handshakeTimer = setTimeout(() => this.drop(node, 'ready timeout'), 20_000);
         node.handshakeTimer.unref();
@@ -166,6 +191,7 @@ class MusicRiffy extends Riffy {
     }
 
     recover() {
+        if (this.closedTask) return;
         for (const player of this.pending) {
             if (this.transfers.has(player) || !this.readyNodes.size) continue;
             player.migrating = true;

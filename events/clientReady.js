@@ -25,6 +25,7 @@ function watchActivity(client) {
     let last, timer, after = 0;
     function update() {
         timer = null;
+        if (client.lifecycle?.stopping) return;
         const player = [...client.riffy.players.values()].find(p => p.playing);
         const title = player?.current?.info?.title;
         if (player && !title) return;
@@ -40,7 +41,7 @@ function watchActivity(client) {
         }
     }
     function changed() {
-        if (timer) return;
+        if (timer || client.lifecycle?.stopping) return;
         // Coalesce rapid skips; read the final queue after Riffy removes players.
         timer = setTimeout(update, Math.max(0, after - Date.now()));
         timer.unref();
@@ -58,7 +59,7 @@ function watchActivity(client) {
 }
 
 module.exports = async client => {
-    watchActivity(client);
+    if (client.riffy) watchActivity(client);
     client.errorLog = config.errorLog;
     try {
         await syncCommands(client);

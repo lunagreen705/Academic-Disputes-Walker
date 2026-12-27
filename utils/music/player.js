@@ -69,10 +69,7 @@ function initializePlayer(client) {
         console.log(`[ LAVALINK ] Node ${node.name} 發生錯誤 ❌ |`, error.message || error);
     });
 
-process.on("unhandledRejection", (err) => {
-  console.error("未處理的 Promise 拒絕:", err);
-});
-    client.riffy.on("trackStart", async (player, track) => {
+    listen(client, client.riffy, "trackStart", async (player, track) => {
         const channel = client.channels.cache.get(player.textChannel);
         if (!channel) {
             console.error(`Error: Text channel ${player.textChannel} not found for guild ${player.guildId}`);
@@ -180,11 +177,11 @@ process.on("unhandledRejection", (err) => {
     client.riffy.on("trackEnd", async (player) => {
     });
 
-    client.riffy.on("playerDisconnect", async (player) => {
+    listen(client, client.riffy, "playerDisconnect", async (player) => {
         await cleanupTrackMessages(client, player, ['track', 'lyrics']); 
     });
 
-   client.riffy.on("queueEnd", async (player) => {
+    listen(client, client.riffy, "queueEnd", async (player) => {
     const channel = client.channels.cache.get(player.textChannel);
     const guildId = player.guildId;
 
@@ -268,7 +265,7 @@ function setupCollector(client, player, channel, message) {
 
     const collector = message.createMessageComponentCollector({ filter, time: player.current?.info.length || 600000 }); // 以歌曲長度或10分鐘為超時
 
-    collector.on('collect', async i => {
+    listen(client, collector, 'collect', async i => {
         await i.deferUpdate();
 
         const member = i.member;
@@ -287,7 +284,7 @@ function setupCollector(client, player, channel, message) {
             return;
         }
         // 傳遞 client 和原始 "Now Playing" message 給 handleInteraction
-        handleInteraction(i, player, channel, client, message); 
+        await handleInteraction(i, player, channel, client, message);
     });
 
     collector.on('end', (collected, reason) => {
@@ -375,7 +372,7 @@ async function handleInteraction(i, player, channel, client, originalMessage) {
         //     disableLoop(player, channel);
         //     break;
         case 'showLyrics':
-            showLyrics(channel, player, client); // 傳遞 client
+            await showLyrics(channel, player, client); // 傳遞 client
             break;
         case 'clearQueue':
             if (player.queue.length > 0) {
@@ -650,7 +647,7 @@ async function showLyrics(channel, player, client) {
 
     const collector = lyricsMessageInfo.collector = message.createMessageComponentCollector({ time: track.length > 0 ? track.length + 60000 : 600000 });
 
-    collector.on('collect', async i => {
+    listen(client, collector, 'collect', async i => {
         await i.deferUpdate();
         
         const member = i.member;
@@ -721,4 +718,22 @@ function createActionRow2(disabled) {
         );
 }
 
-module.exports = { initializePlayer };
+function listen(client, emitter, name, handler) {
+    emitter.on(name, (...args) => {
+        if (!client.lifecycle) return handler(...args);
+        return client.lifecycle.run(() => handler(...args)).catch(error => client.ops.fail('Lavalink', error));
+    });
+}
+
+async function closePlayer(client) {
+    for (const messages of guildTrackMessages.values()) {
+        for (const info of messages) {
+            clearInterval(info.intervalId);
+            info.collector?.stop('cleanup');
+        }
+    }
+    guildTrackMessages.clear();
+    await client.riffy?.shutdown?.();
+}
+
+module.exports = { initializePlayer, closePlayer };

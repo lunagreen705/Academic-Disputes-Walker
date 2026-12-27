@@ -65,6 +65,7 @@ async function boot(telegram) {
     }, telegram ? { TG_TOKEN: 'fixture' } : {});
     load('bot.js', {
         './utils/ops/services': services,
+        './utils/ops/lifecycle': require('../utils/ops/lifecycle'),
         path, 'discord.js': discord, './config.js': config, dotenv: { config() {} }, express: () => ({}),
         fs: { readdir() {}, readdirSync: () => [{ name: 'task.js', isDirectory: () => false }] },
         [path.join(__dirname, '../commands/normal/task.js')]: task,
