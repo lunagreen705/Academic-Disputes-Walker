@@ -1,7 +1,7 @@
 module.exports = {
   name: '/announce [內容]',
   description: '廣播通知給所有訂閱者（管理員）',
-  pattern: /\/announce (.+)/,
+  pattern: /^\/announce (.+)/,
 
   async execute({ bot, msg, match, loadSubscribers, TG_ADMIN_ID }) {
     if (msg.from.id !== TG_ADMIN_ID) {
@@ -31,7 +31,7 @@ module.exports = {
         await bot.sendMessage(chatId, `📢 ${text}`);
         success++;
       } catch (err) {
-        console.error(`發送失敗 ${chatId}:`, err.message);
+        console.error('[TG] 公告未送達', err.code || err.name);
         fail++;
       }
     }

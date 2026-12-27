@@ -45,7 +45,7 @@ async function connectToDatabase() {
 
     try {
         // connect() 會重用連線，無需讀取驅動程式內部的 topology。
-        if (!client) client = new MongoClient(mongoURI);
+        if (!client) client = new MongoClient(mongoURI, { serverSelectionTimeoutMS: 8000 });
         await client.connect();
 
         // --- 初始化音樂功能資料庫和集合 ---
@@ -82,7 +82,7 @@ async function connectToDatabase() {
 
     } catch (err) {
         console.warn("\x1b[33m[ WARNING ]\x1b[0m Could not connect to MongoDB. Continuing without database functionality.");
-        console.error("MongoDB Connection Error:", err.message);
+        console.error("MongoDB Connection Error:", err.code || err.name);
         client = null;
     }
 }
@@ -117,7 +117,7 @@ function getCollections() {
 
 function getBaseStorage() {
     // 啟動連線失敗時，讓下一次背包操作透過 MongoClient 重新連線。
-    if (!client && mongoURI) client = new MongoClient(mongoURI);
+    if (!client && mongoURI) client = new MongoClient(mongoURI, { serverSelectionTimeoutMS: 8000 });
     if (!client) {
         throw new Error('MongoDB 尚未連線');
     }
@@ -133,7 +133,13 @@ function getBaseStorage() {
     };
 }
 
+async function ping() {
+    if (!client) throw Error('MongoDB not initialized');
+    await client.db('Academic-Disputes-base').command({ ping: 1 }, { timeoutMS: 8000 });
+}
+
 module.exports = {
+    ping,
     connectToDatabase,
     getCollections,
     getBaseStorage

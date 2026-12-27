@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>基地維運室 · 行走的學術糾紛</title>
+<link rel="stylesheet" href="/admin/admin.css">
+<script defer src="/admin/admin.js"></script>
+</head>
+<body>
+<header><div class="wrap top">
+<svg width="34" height="34" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+<circle cx="18" cy="18" r="13"/><ellipse cx="18" cy="18" rx="18" ry="5" transform="rotate(-35 18 18)"/><circle cx="18" cy="18" r="3" fill="currentColor"/>
+</svg>
+<strong>行走的學術糾紛</strong><span class="tag">OPS / 01</span>
+<button hidden id="logout">登出</button>
+</div></header>
+<main class="wrap">
+<section id="entry">
+<div class="eyebrow">BASE OPERATIONS</div>
+<h1>基地維運室</h1>
+<p>查看服務連線、追蹤異常與執行復原檢查。</p>
+<form id="login">
+<label for="token">管理金鑰</label>
+<input type="password" autocomplete="off" spellcheck="false" id="token" placeholder="輸入管理金鑰" required>
+<button type="submit" class="primary">進入維運室　→</button>
+<small>金鑰只在此分頁的記憶體中使用，重新整理後需再次登入。</small>
+</form>
+</section>
+<section id="console" hidden>
+<div class="bar"><div><div class="eyebrow">SYSTEM OVERVIEW</div><h1>運作總覽</h1></div>
+<div><span id="updated"></span> <button id="refresh">更新</button></div></div>
+<div id="metrics"></div>
+<div class="columns">
+<article><h2>服務診斷</h2><div id="services"></div></article>
+<article><h2>異常與恢復</h2><small>本次啟動後 24 小時內，最多顯示 30 筆</small><div id="events"></div></article>
+</div>
+<p id="nodes"></p>
+</section>
+<p role="status" id="notice"></p>
+</main></body></html>

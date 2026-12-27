@@ -9,12 +9,18 @@ const GH_USERNAME = process.env.GH_USERNAME;
 const GH_REPO     = process.env.GH_REPO;
 
 // === 路徑設定 ===
-const DATA_FILE      = path.join(__dirname, '../../data/entertainment/affection/user_affection.json');
+const DATA_FILE      = process.env.BASE_AFFECTION_FILE || path.join(__dirname, '../../data/entertainment/affection/user_affection.json');
 const GH_FILE_PATH   = 'data/entertainment/affection/user_affection.json';
 const RESPONSE_FILE  = path.join(__dirname, '../../data/entertainment/affection/affectionResponses.json');
 
 // === 資料容器 ===
 let userAffectionData   = {};
+let loadFailed = false;
+const useProfiles = process.env.BASE_ECONOMY === '1';
+function legacyProfile(id) {
+    if (loadFailed) throw new Error('無法核對舊好感度檔案');
+    return userAffectionData[id];
+}
 let affectionResponses  = {};
 
 
@@ -42,13 +48,18 @@ function initializeAffectionData() {
         if (fs.existsSync(DATA_FILE)) {
             const raw = fs.readFileSync(DATA_FILE, 'utf8');
             userAffectionData = JSON.parse(raw);
+            if (!userAffectionData || typeof userAffectionData !== 'object' || Array.isArray(userAffectionData)) {
+                throw Error('好感度檔案格式錯誤');
+            }
         } else {
+            if (process.env.BASE_AFFECTION_FILE) throw Error('找不到指定的好感度檔案');
             userAffectionData = {};
             fs.writeFileSync(DATA_FILE, JSON.stringify(userAffectionData, null, 2), 'utf8');
         }
 
     console.log(`${colors.cyan}[ AFFECTION ]${colors.reset} ${colors.green}好感度資料初始化完成 ✅${colors.reset}`);
     } catch (err) {
+        loadFailed = true;
         console.error('[AFFECTION MANAGER] ❌ 初始化好感度資料失敗：', err.message);
     }
 }
@@ -56,6 +67,7 @@ initializeAffectionData();
 
 // === 儲存並同步資料 ===
 function saveData() {
+    if (useProfiles || loadFailed) return;
     try {
         if (typeof userAffectionData !== 'object' || !userAffectionData) return;
 
@@ -63,7 +75,7 @@ function saveData() {
         fs.writeFileSync(DATA_FILE, json, 'utf8');
         console.log('[AFFECTION MANAGER] 💾 本地好感度資料已儲存。');
 
-        pushToGitHub(json).catch(err =>
+        if (!process.env.BASE_AFFECTION_FILE) pushToGitHub(json).catch(err =>
             console.error('[AFFECTION MANAGER] ❌ 推送 GitHub 時發生錯誤：', err.message)
         );
     } catch (err) {
@@ -151,6 +163,7 @@ function getTodayDateStr() {
 }
 
 function ensureUserData(userId, today = getTodayDateStr()) {
+    if (loadFailed) throw Error('好感度檔案讀取失敗');
     let changed = false;
 
     if (!userAffectionData[userId]) {
@@ -178,16 +191,24 @@ function ensureUserData(userId, today = getTodayDateStr()) {
 
 // === 好感度操作 ===
 function hasGreetedToday(userId) {
+    if (useProfiles) return getGreetCount(userId).then(n => n > 0);
     ensureUserData(userId);
     return userAffectionData[userId].greetCountToday > 0;
 }
 
 function getGreetCount(userId, today = getTodayDateStr()) {
+    if (useProfiles) return require('./economy').profile(userId).then(row => row.lastGreetDate === today ? row.greetCountToday : 0);
     ensureUserData(userId, today);
     return userAffectionData[userId].greetCountToday;
 }
 
 function addAffection(userId, amount = 1, today = getTodayDateStr()) {
+    if (useProfiles) return require('./economy').greet(userId, today, amount === 1).then(result => {
+        if (result && result.newAffection > 0 && result.newAffection % 5 === 0) {
+            result.optionalSecretReveal = getRandomResponse(0, true);
+        }
+        return result;
+    });
     const changed = ensureUserData(userId, today);
     const user = userAffectionData[userId];
     let changedDuringAdd = false;
@@ -225,8 +246,9 @@ function addAffection(userId, amount = 1, today = getTodayDateStr()) {
 }
 
 function getAffection(userId) {
+    if (useProfiles) return require('./economy').profile(userId).then(row => row.affection);
     // Reading a balance must not reset a daily claim, even across midnight.
-    return userAffectionData[userId]?.affection ?? 0;
+    return legacyProfile(userId)?.affection ?? 0;
 }
 
 function getAffectionLevel(affection) {
@@ -256,7 +278,17 @@ function getRandomResponse(level, isSecretReveal = false) {
  * @param {number} limit - 要回傳的用戶數量上限
  * @returns {Array<{userId: string, affection: number}>} - 已排序的用戶好感度陣列
  */
-function getAffectionLeaderboard(limit) {
+async function getAffectionLeaderboard(limit) {
+    if (loadFailed) throw Error('無法核對舊好感度檔案');
+    if (useProfiles) {
+        const { profiles } = require('../db/mongodb').getBaseStorage();
+        const balances = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection]));
+        for await (const row of profiles.find({ affection: { $exists: true } }, { projection: { affection: 1 } })) {
+            balances.set(row._id, row.affection);
+        }
+        return [...balances].map(([userId, affection]) => ({ userId, affection }))
+            .sort((a, b) => b.affection - a.affection).slice(0, limit);
+    }
     // 1. 將 userAffectionData 物件轉換為陣列
     //    Object.entries() 會將 { 'user1': { affection: 10 }, 'user2': { affection: 20 } }
     //    轉換為 [ ['user1', { affection: 10 }], ['user2', { affection: 20 }] ]
@@ -276,6 +308,7 @@ function getAffectionLeaderboard(limit) {
 
 // === 匯出模組 ===
 module.exports = {
+    legacyProfile,
     saveData,
     getTodayDateStr,
     hasGreetedToday,

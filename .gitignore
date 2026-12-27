@@ -11,3 +11,7 @@ morning-pending.json.tmp
 
 # Local reminders, daily events and weather delivery status
 /data/runtime/
+
+# Private encrypted backup artifacts
+*.adw
+*.adw.tmp

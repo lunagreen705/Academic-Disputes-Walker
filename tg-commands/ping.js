@@ -1,9 +1,9 @@
 module.exports = {
   name: '/ping',
   description: '測試 Bot 是否在線',
-  pattern: /\/ping/,
+  pattern: /^\/ping$/,
 
   execute({ bot, msg }) {
-    bot.sendMessage(msg.chat.id, 'Bot 運作正常');
+    return bot.sendMessage(msg.chat.id, 'Bot 運作正常');
   }
 };

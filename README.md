@@ -7,6 +7,14 @@
 [![MongoDB](https://img.shields.io/badge/MongoDB-NoSQL-47A248)](https://www.mongodb.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+## 開發與維運入口
+
+第一次接手請從[開發者交接手冊](docs/HANDOVER.md)開始。值班時可直接查[上線與排障](docs/OPERATIONS.md)、[備份及還原](docs/RECOVERY.md)和[已知限制](docs/KNOWN_ISSUES.md)。近期功能見[變更紀錄](CHANGELOG.md)。
+
+- `/背包 圖鑑`、`/背包 成就` 和 `/背包 回收` 使用自己的收藏。公開清單只有本人能翻頁，約一分鐘後刪除。回收會永久消耗物品，需本人再確認一次。
+- `/draw` 的異常物品與隨機稱號可選擇消耗好感度。預設關閉，啟用前請先讀[帳本切換與遊戲規則](docs/DATABASE.md)，備份並核對舊帳本。其他牌堆與早安任務維持免費。
+- `/電報 綁定` 可透過一次性代碼在 Telegram 私訊查詢自己的背包。維運人員可用 `/系統狀態` 查看服務。網頁後台及每日備份需分別設定。
+
 ## 專案介紹
 
 Academic Disputes Walker 是基於 [PrimeMusic-Lavalink](https://github.com/PonnalaShiva/PrimeMusic-Lavalink) 進行二次開發的社群機器人專案。在既有的 Discord 音樂播放功能之上，逐步導入跨平台通訊、生成式 AI、社群互動、資料管理及自動化服務，探索如何將多種日常需求整合至同一套模組化系統。
@@ -122,7 +130,7 @@ npm start
 `BOT_STATE_DIR` 預設為 `data/runtime`，用於私人提醒、每日事件和豪大雨推播狀態。此目錄已加入 Git 忽略清單。請在單一 Bot 程序上使用可持久保存的私有磁碟，尤其是重新部署會重建容器的環境。若更換路徑，先停機並將目錄內容移至新位置。
 
 - 第一次啟動會在 `reminders.json` 不存在時匯入本機 `data/normal/task/personaltasks.json`。既有個人提醒若另存於遠端，部署前請先備份並確認本機是最新版本。舊單次提醒缺少年份，會依下個符合的台北日期建立時間，請用 `/task list` 確認。
-- 之後個人提醒只在本機讀寫，停止同步到 GitHub。自動排程仍可從 GitHub 載入。這次變更不會清除 Git 歷史，也未移轉好感度的既有儲存機制。
+- 之後個人提醒只在本機讀寫，停止同步到 GitHub。自動排程仍可從 GitHub 載入。既有 Git 歷史仍保留。好感度預設沿用原檔，請以 `BASE_AFFECTION_FILE` 指向核對過的私有副本，避免在舊模式將玩家資料寫回 GitHub。
 - 每 15 秒檢查到期提醒。新單次提醒保留完整日期。離線後重啟會補發到期任務，循環任務只補一次，再排到下一個未來時段。已過期的任務不發送。
 - 送達成功才計次。私訊失敗後隔 1 分鐘、5 分鐘重試，連續 3 次失敗時保留並暫停任務。用 `/task list` 查看原因，確認已允許私訊後使用 `/task toggle` 重新啟用。清單及操作選單每頁 20 筆，使用 `page` 切換頁碼。
 - 私訊發送和本機存檔分開執行，兩者之間若程序異常停止，重啟時仍可能重送。請確保持久磁碟可寫入。

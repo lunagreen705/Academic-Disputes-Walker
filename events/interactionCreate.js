@@ -235,10 +235,11 @@ module.exports = async (client, interaction) => {
 
             try {
                 await command.run(client, interaction, lang);
-            } catch (e) {
-                console.error(`❌ Command execution error for /${interaction.commandName}: ${e.stack || e}`);
-                const errorMessage = lang.errors?.generalError?.replace("{error}", e.message) 
-                    || `⚠️ 指令執行錯誤：${e.message}`;
+                client.ops?.mark('Discord 指令', '正常');
+            } catch (e) {
+                client.ops?.fail('Discord 指令', e);
+                console.error('[COMMAND]', interaction.commandName, e.code || e.name);
+                const errorMessage = '⚠️ 指令執行失敗，請先確認操作結果再重試。';
 
                 if (interaction.deferred || interaction.replied) {
                     await interaction.editReply({
