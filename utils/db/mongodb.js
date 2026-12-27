@@ -116,9 +116,19 @@ function getBaseStorage() {
 
     return {
         client,
+        runtime: baseDb.collection('Runtime'),
         profiles: baseDb.collection('Profiles'),
         trades: baseDb.collection('Trades')
     };
+}
+
+let runtimeReady;
+async function ensureRuntime() {
+    if (process.env.BOT_STATE_STORAGE !== 'mongo') return;
+    runtimeReady ??= getBaseStorage().runtime.findOne({ _id: 'runtime-v1' }).then(row => {
+        if (!row) throw Error('請先完成資料遷移');
+    }).catch(error => { runtimeReady = null; throw error; });
+    await runtimeReady;
 }
 
 async function ping() {
@@ -128,6 +138,7 @@ async function ping() {
 
 module.exports = {
     ping,
+    ensureRuntime,
     connectToDatabase,
     getCollections,
     getBaseStorage

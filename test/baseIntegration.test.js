@@ -235,3 +235,74 @@ integration('Pixiv suggestions are durable and require author approval to enter 
     assert.equal(await store.removeWork('新章'), true);
     assert.equal((await store.works(0)).length, 0);
 });
+
+integration('runtime migration previews, refuses conflicts, keeps stale files from rescheduling a DM', async t => {
+    const { db, profiles } = await fixture(t);
+    const { migrate } = require('../scripts/migrate-runtime');
+    const { openReminders } = require('../utils/normal/mongoReminders');
+    const runtime = db.collection('Runtime');
+    const storage = { client: db.client, profiles, runtime };
+    const source = {
+        balances: { [alice]: { affection: 5 } },
+        pending: [{ userId: alice, id: item, score: 93, roll: 0.13, day: '2026-12-27' }],
+        reminders: [{ id: 'test', userId: alice, action: 'sendDirectMessage', enabled: true, nextAt: 1, occurrence_count: 1 }]
+    };
+    assert.equal((await migrate(storage, source)).applied, false);
+    assert.equal(await profiles.countDocuments(), 0);
+    await profiles.insertOne({ _id: alice, affection: 0 });
+    await assert.rejects(migrate(storage, source, true), /conflict/);
+    assert.equal(await runtime.countDocuments(), 0);
+    await profiles.updateOne({ _id: alice }, { $unset: { affection: '' } });
+    await migrate(storage, source, true);
+    const row = await profiles.findOne({ _id: alice });
+    assert.equal(row.affection, 5);
+    assert.deepEqual(row.pendingMorning, source.pending);
+    let sent = 0;
+    const open = () => openReminders(runtime, async () => { sent++; });
+    const one = await open(), two = await open();
+    await Promise.all([one.tick(), two.tick()]);
+    assert.equal(sent, 1);
+    assert.ok((await migrate(storage, source, true)).alreadyMigrated);
+    const three = await open();
+    assert.deepEqual(three.list(), []);
+    assert.ok(await three.upsert(source.reminders[0]));
+    const four = await open();
+    assert.ok(await four.remove('test', alice));
+    await three.tick();
+    assert.equal(sent, 1);
+});
+
+integration('sign-in stores one pending roll with credit and retries a lost receipt without another reward', async t => {
+    const { economy, profiles, bag } = await fixture(t);
+    const day = '2026-12-27';
+    const reservation = { day, userId: alice, id: item, score: 99, roll: 0.14 };
+    const greet = () => economy.greet(alice, day, true, reservation);
+    assert.equal((await Promise.all([greet(), greet()])).filter(Boolean).length, 1);
+    const row = await profiles.findOne({ _id: alice });
+    assert.deepEqual(row.pendingMorning, [reservation]);
+    assert.equal(row.affection, 2);
+    const vm = require('node:vm');
+    const mod = {};
+    let drop = true, draws = 0;
+    const collection = {
+        findOne: (...args) => profiles.findOne(...args),
+        updateOne: (filter, update) => {
+            if (drop && update.$pull) { drop = false; throw Error('offline'); }
+            return profiles.updateOne(filter, update);
+        }
+    };
+    const modules = {
+        'node:path': require('node:path'), './inventoryManager': { ...bag, InventoryError: Error },
+        './deckManager': { drawFromDeck: () => 'test' + ++draws },
+        '../db/mongodb': { getBaseStorage: () => ({ profiles: collection }) }
+    };
+    vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../utils/entertainment/morningRewards'), 'utf8'), {
+        __dirname, process: { env: { BOT_STATE_STORAGE: 'mongo' } }, module: mod, require: k => modules[k]
+    });
+    assert.ok((await mod.exports.deliver(alice)).retry);
+    assert.ok((await mod.exports.deliver(alice)).confirmed);
+    const after = await profiles.findOne({ _id: alice });
+    assert.equal(draws, 1);
+    assert.equal(after.inventory.length, 1);
+    assert.equal(after.pendingMorning.length, 0);
+});

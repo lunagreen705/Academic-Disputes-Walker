@@ -167,11 +167,17 @@ async function initializeScheduler(client, actions) {
     activeCronTasks.forEach(job => job.stop());
     activeCronTasks = [];
     try {
-        const initial = loadPersonal();
-        const save = tasks => state.write('reminders.json', tasks);
-        reminders = createReminders(initial, save, task => actions.sendDirectMessage(task, client));
-        // Persist the migration date once so a missed annual cron cannot slip another year.
-        if (initial.some(t => t.nextAt == null)) save(reminders.list());
+        const send = task => actions.sendDirectMessage(task, client);
+        if (process.env.BOT_STATE_STORAGE === 'mongo') {
+            const db = require('../db/mongodb');
+            await db.ensureRuntime();
+            reminders = await require('./mongoReminders').openReminders(db.getBaseStorage().runtime, send);
+        } else {
+            const initial = loadPersonal();
+            const save = tasks => state.write('reminders.json', tasks);
+            reminders = createReminders(initial, save, send);
+            if (initial.some(t => t.nextAt == null)) save(reminders.list());
+        }
         const tick = () => reminders.tick()
             .then(() => client.ops?.mark('私人提醒', '正常'))
             .catch(err => {
@@ -220,6 +226,7 @@ async function initializeScheduler(client, actions) {
             console.error('[SCHEDULER] 自動排程格式錯誤', error.message);
         }
     }
+    if (!reminders && process.env.BOT_STATE_STORAGE === 'mongo') throw Error('無法初始化個人提醒');
 }
 
 function getTasksByUserId(userId) {
@@ -235,7 +242,14 @@ function getTask(taskId) {
 }
 
 function change(operation) {
-    try { return reminders ? operation() : false; }
+    try {
+        if (!reminders) return false;
+        const result = operation();
+        return result?.catch ? result.catch(error => {
+            console.error('[TASK] 無法儲存提醒', error.code || error.name);
+            return false;
+        }) : result;
+    }
     catch (error) {
         console.error('[TASK] 無法儲存提醒', error.code || error.name);
         return false;

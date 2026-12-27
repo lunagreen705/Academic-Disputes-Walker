@@ -31,6 +31,7 @@ function collection(profile) {
 function createEconomy(getProfiles, legacy) {
     // Seed each balance exactly once. An existing zero is a real balance.
     async function profile(userId) {
+        if (process.env.BOT_STATE_STORAGE === 'mongo') await require('../db/mongodb').ensureRuntime();
         if (!/^\d{17,20}$/.test(userId)) throw new InventoryError('玩家編號不合法。');
         const profiles = getProfiles();
         let row = await profiles.findOne({ _id: userId });
@@ -51,14 +52,20 @@ function createEconomy(getProfiles, legacy) {
         return row;
     }
 
-    async function greet(userId, day, first) {
+    async function greet(userId, day, first, reservation) {
         await profile(userId);
         const filter = first ? { $or: [{ lastGreetDate: { $lt: day } },
             { lastGreetDate: day, greetCountToday: 0 }, { lastGreetDate: { $exists: false } }] }
             : { lastGreetDate: day, greetCountToday: { $gt: 0 } };
-        const row = await getProfiles().findOneAndUpdate({ _id: userId, ...filter },
-            first ? { $set: { lastGreetDate: day, greetCountToday: 1 }, $inc: { affection: 1 } }
-                : { $inc: { greetCountToday: 1 } }, { returnDocument: 'after', projection: { affection: 1 } });
+        const update = first ? { $set: { lastGreetDate: day, greetCountToday: 1 }, $inc: { affection: 1 } }
+            : { $inc: { greetCountToday: 1 } };
+        // Credit and recovery record share the same conditional document update.
+        if (first && reservation && typeof reservation === 'object') {
+            if (reservation.day !== day || reservation.userId !== userId) throw Error('簽到資料不符');
+            update.$push = { pendingMorning: reservation };
+        }
+        const row = await getProfiles().findOneAndUpdate({ _id: userId, ...filter }, update,
+            { returnDocument: 'after', projection: { affection: 1 } });
         return row ? { newAffection: row.affection } : false;
     }
 

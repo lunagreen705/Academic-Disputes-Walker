@@ -17,7 +17,15 @@ const databases = {
     'Telegram-Bot': ['Subscribers', 'Links'],
     'TRPG-CoC-Records': ['CoCCharacters', 'TRPGSessions', 'TRPGLogStates', 'TRPGLogEntries']
 };
-const names = Object.entries(databases).flatMap(([db, collections]) => collections.map(name => db + '/' + name));
+const original = Object.entries(databases).flatMap(([db, collections]) => collections.map(name => db + '/' + name));
+
+const names = [...original, 'Academic-Disputes-base/Runtime', 'Telegram-Bot/Works',
+    'Telegram-Bot/Publications', 'Telegram-Bot/PixivWatch'];
+function tablesFor(version) {
+    if (version === 1) return original;
+    if (version === 2) return names;
+    throw Error('備份結構異常。');
+}
 
 function key(value) {
     if (!/^[a-f0-9]{64}$/i.test(value || '')) throw Error('BACKUP_KEY_HEX 必須為獨立的 32 位元組金鑰。');
@@ -40,9 +48,10 @@ async function open(bytes, secret) {
     decipher.setAuthTag(bytes.subarray(16, 32));
     const compressed = Buffer.concat([decipher.update(bytes.subarray(32)), decipher.final()]);
     const data = JSON.parse(await promisify(gunzip)(compressed, { maxOutputLength: LIMIT }));
-    if (data.version !== 1 || !data.files || !data.tables ||
-        Object.keys(data.tables).length !== names.length) throw Error('備份結構異常。');
-    for (const name of names) {
+    const tables = tablesFor(data.version);
+    if (!data.files || !data.tables ||
+        Object.keys(data.tables).length !== tables.length) throw Error('備份結構異常。');
+    for (const name of tables) {
         const rows = data.tables[name];
         if (!Array.isArray(rows)) throw Error('缺少資料表。');
         for (const row of rows) decode(row);
@@ -112,7 +121,7 @@ async function snapshot(client, files) {
         }
         return result;
     }, { readConcern: { level: 'snapshot' }, readPreference: 'primary' }));
-    return { version: 1, created: new Date().toISOString(), files, tables };
+    return { version: 2, created: new Date().toISOString(), files, tables };
 }
 
 function external(directory) {
@@ -146,7 +155,7 @@ async function restore(client, data, target) {
         }
     }
     await fs.mkdir(target, { mode: 0o700 });
-    for (const name of names) {
+    for (const name of tablesFor(data.version)) {
         const [db, table] = name.split('/');
         const col = await client.db(db).createCollection(table);
         if (table === 'Links') await col.createIndex({ discordId: 1 }, { unique: true });

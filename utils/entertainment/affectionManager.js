@@ -16,7 +16,7 @@ const RESPONSE_FILE  = path.join(__dirname, '../../data/entertainment/affection/
 // === 資料容器 ===
 let userAffectionData   = {};
 let loadFailed = false;
-const useProfiles = process.env.BASE_ECONOMY === '1';
+const useProfiles = process.env.BASE_ECONOMY === '1' || process.env.BOT_STATE_STORAGE === 'mongo';
 function legacyProfile(id) {
     if (loadFailed) throw new Error('無法核對舊好感度檔案');
     return userAffectionData[id];
@@ -63,7 +63,7 @@ function initializeAffectionData() {
         console.error('[AFFECTION MANAGER] ❌ 初始化好感度資料失敗：', err.message);
     }
 }
-initializeAffectionData();
+if (process.env.BOT_STATE_STORAGE !== 'mongo') initializeAffectionData();
 
 // === 儲存並同步資料 ===
 function saveData() {
@@ -202,8 +202,8 @@ function getGreetCount(userId, today = getTodayDateStr()) {
     return userAffectionData[userId].greetCountToday;
 }
 
-function addAffection(userId, amount = 1, today = getTodayDateStr()) {
-    if (useProfiles) return require('./economy').greet(userId, today, amount === 1).then(result => {
+function addAffection(userId, amount = 1, today = getTodayDateStr(), reservation) {
+    if (useProfiles) return require('./economy').greet(userId, today, amount === 1, reservation).then(result => {
         if (result && result.newAffection > 0 && result.newAffection % 5 === 0) {
             result.optionalSecretReveal = getRandomResponse(0, true);
         }
@@ -280,6 +280,7 @@ function getRandomResponse(level, isSecretReveal = false) {
  */
 async function getAffectionLeaderboard(limit) {
     if (loadFailed) throw Error('無法核對舊好感度檔案');
+    if (process.env.BOT_STATE_STORAGE === 'mongo') await require('../db/mongodb').ensureRuntime();
     // Stable ties retain legacy insertion order, then Mongo cursor order.
     // Only keep the best candidates from each batch and unmerged legacy balances.
     const legacy = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection || 0]));
