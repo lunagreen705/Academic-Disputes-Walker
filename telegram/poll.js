@@ -12,7 +12,9 @@ function report(error) {
 }
 
 // One receiver owns the offset. Never remove webhooks or replay an outgoing broadcast.
-async function poll({ bot, connect, create, signal, health, sleep = wait, now = Date.now, log = report }) {
+async function poll({
+    bot, connect, create, signal, health, sleep = wait, now = Date.now, log = report, output = console
+}) {
     let service, offset = 0, failures = 0, graceUsed = false;
     const started = now();
     try {
@@ -23,7 +25,7 @@ async function poll({ bot, connect, create, signal, health, sleep = wait, now = 
                     const me = await bot.getMe();
                     if (!me.is_bot || !/^[a-z0-9_]{5,32}$/i.test(me.username || '')) throw Error('Missing bot identity');
                     service = create(me.username);
-                    console.log('[作品通知] 讀者訂閱連結', service.link);
+                    output.log('[作品通知] 讀者訂閱連結', service.link);
                 }
                 const updates = await bot.getUpdates({ timeout: 20, offset, allowed_updates: ['message', 'callback_query'] });
                 health.state = 'ready';
@@ -54,7 +56,7 @@ async function poll({ bot, connect, create, signal, health, sleep = wait, now = 
                     graceUsed = true;
                     delay = 75000;
                 } else if (['401', '403', '409'].includes(code)) {
-                    console.warn('[作品通知] 輪詢暫停，請檢查 Bot 權杖、重複程序或 Webhook，修正後重新啟動。');
+                    output.warn('[作品通知] 輪詢暫停，請檢查 Bot 權杖、重複程序或 Webhook，修正後重新啟動。');
                     health.state = 'paused';
                     // Keep a worker alive without retrying a permanent conflict.
                     while (!signal.aborted) {
