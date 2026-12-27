@@ -11,6 +11,9 @@ const { ApplicationCommand } = require('discord.js');
 function load(file, imports, globals = {}) {
     const filename = require.resolve(file);
     const local = createRequire(filename);
+    if (file.endsWith('/affectionManager')) {
+        imports['./legacyBalances'] = { ledger: () => local('./legacyBalances').openLedger(imports.fs, globals.process.env) };
+    }
     const mod = {};
     vm.runInNewContext(readFileSync(filename, 'utf8'), {
         require: name => imports[name] ?? local(name), module: mod, __dirname: path.dirname(filename),

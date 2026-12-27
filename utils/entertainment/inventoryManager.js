@@ -1,7 +1,7 @@
 'use strict';
 
 // Asset IDs remain in grantIds after transfer and recycling.
-const MAX_ITEMS = 1500;
+const { InventoryError, MAX_ITEMS, card } = require('./catalog');
 // Percentages by mission grade, highest first. The remaining probability is N.
 const MORNING_RATES = [
     { min: 95, ssr: 25, sr: 50, r: 25 }, // S
@@ -14,7 +14,6 @@ const MORNING_RATES = [
 const TRADE_TTL = 24 * 60 * 60 * 1000;
 const TYPES = new Set(['item', 'title']);
 const ID = /^\d{17,20}$/;
-class InventoryError extends Error {}
 function checkId(id) {
     if (typeof id !== 'string' || !ID.test(id)) throw new InventoryError('編號格式錯誤，請使用完整收藏品或交易編號。');
     return id;
@@ -147,7 +146,6 @@ function createInventoryManager(getStorage) {
     }
     async function acceptTrade(userId, id) {
         checkId(userId); checkId(id);
-        const { card } = require('./economy');
         const { client, profiles, trades } = getStorage();
         // A replica set or sharded cluster is required. Never fall back to non-atomic writes.
         return client.withSession(session => session.withTransaction(async () => {

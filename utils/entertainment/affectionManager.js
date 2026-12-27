@@ -9,18 +9,12 @@ const GH_USERNAME = process.env.GH_USERNAME;
 const GH_REPO     = process.env.GH_REPO;
 
 // === 路徑設定 ===
-const DATA_FILE      = process.env.BASE_AFFECTION_FILE || path.join(__dirname, '../../data/entertainment/affection/user_affection.json');
+const { DATA_FILE, userAffectionData, loadFailed, legacyProfile } = require('./legacyBalances').ledger();
 const GH_FILE_PATH   = 'data/entertainment/affection/user_affection.json';
 const RESPONSE_FILE  = path.join(__dirname, '../../data/entertainment/affection/affectionResponses.json');
 
 // === 資料容器 ===
-let userAffectionData   = {};
-let loadFailed = false;
 const useProfiles = process.env.BASE_ECONOMY === '1' || process.env.BOT_STATE_STORAGE === 'mongo';
-function legacyProfile(id) {
-    if (loadFailed) throw new Error('無法核對舊好感度檔案');
-    return userAffectionData[id];
-}
 let affectionResponses  = {};
 
 
@@ -38,32 +32,6 @@ try {
 } catch (err) {
     console.error('[AFFECTION MANAGER] ❌ 載入回應語句失敗：', err.message);
 }
-
-// === 初始化好感度資料 ===
-function initializeAffectionData() {
-    const dataDir = path.dirname(DATA_FILE);
-    try {
-        if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-
-        if (fs.existsSync(DATA_FILE)) {
-            const raw = fs.readFileSync(DATA_FILE, 'utf8');
-            userAffectionData = JSON.parse(raw);
-            if (!userAffectionData || typeof userAffectionData !== 'object' || Array.isArray(userAffectionData)) {
-                throw Error('好感度檔案格式錯誤');
-            }
-        } else {
-            if (process.env.BASE_AFFECTION_FILE) throw Error('找不到指定的好感度檔案');
-            userAffectionData = {};
-            fs.writeFileSync(DATA_FILE, JSON.stringify(userAffectionData, null, 2), 'utf8');
-        }
-
-    console.log(`${colors.cyan}[ AFFECTION ]${colors.reset} ${colors.green}好感度資料初始化完成 ✅${colors.reset}`);
-    } catch (err) {
-        loadFailed = true;
-        console.error('[AFFECTION MANAGER] ❌ 初始化好感度資料失敗：', err.message);
-    }
-}
-if (process.env.BOT_STATE_STORAGE !== 'mongo') initializeAffectionData();
 
 // === 儲存並同步資料 ===
 // At most one active write plus one coalesced snapshot. The caller awaits
