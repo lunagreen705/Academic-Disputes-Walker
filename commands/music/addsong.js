@@ -57,12 +57,11 @@ async function addSong(client, interaction, lang) {
             const cleanUrl = cleanYouTubeURL(songInput);
             query = cleanUrl || songInput;
         } else {
-            // 如果是關鍵字，加上搜尋前綴
-            query = `ytsearch:${songInput}`;
+            query = songInput;
         }
 
         const resolve = await client.riffy.resolve({
-            query: query,
+            query, source: "ytsearch",
             requester: interaction.user.username
         });
 

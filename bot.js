@@ -112,7 +112,7 @@ client.once("clientReady", async () => {
   console.log(`${colors.magenta}${colors.bright}🤖 DISCORD BOT STATUS${colors.reset}`);
   console.log('─'.repeat(40));
   console.log(`${colors.cyan}[ SYSTEM ]${colors.reset} ${colors.green}Client logged as ${colors.yellow}${client.user.tag}${colors.reset}`);
-  console.log(`${colors.cyan}[ MUSIC ]${colors.reset} ${colors.green}Riffy Music System Ready 🎵${colors.reset}`);
+  console.log(`${colors.cyan}[ MUSIC ]${colors.reset} ${colors.green}Riffy 已初始化，正在連接音樂節點${colors.reset}`);
   console.log(`${colors.cyan}[ TIME ]${colors.reset} ${colors.green}${new Date().toISOString().replace('T', ' ').split('.')[0]}${colors.reset}`);
   client.riffy.init(client.user.id);
 
@@ -212,7 +212,9 @@ client.once("clientReady", async () => {
 client.on("raw", (d) => {
   const { GatewayDispatchEvents } = require("discord.js");
   if (![GatewayDispatchEvents.VoiceStateUpdate, GatewayDispatchEvents.VoiceServerUpdate].includes(d.t)) return;
-  client.riffy.updateVoiceState(d);
+  client.riffy.updateVoiceState(d).catch(error => {
+    console.warn('[ LAVALINK ] Discord 語音狀態更新失敗', error.name);
+  });
 });
 
 // ========== 登入 BOT  ==========

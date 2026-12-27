@@ -14,13 +14,10 @@ module.exports = {
   activityType: "Listening", 
   embedTimeout: 5, 
   errorLog: "", 
+  // Public v4 endpoints and their published access strings. No bot secrets here.
   nodes: [
-{
-       name: "trinium",
-        host: "lavalink-v4.triniumhost.com",
-        port: 443,
-        password: "free",
-        secure: true
-}
+    { name: "trinium", host: "lavalink-v4.triniumhost.com", port: 443, secure: true, password: "free" },
+    { name: "cratehost", host: "lavalink-free.cratehost.in", port: 443, secure: true, password: "https://cratehost.in" },
+    { name: "vinster", host: "freelavalinkvinster.in", port: 443, secure: true, password: "youshallnotpass" }
   ]
-}
+};

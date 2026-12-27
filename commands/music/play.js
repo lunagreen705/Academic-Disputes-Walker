@@ -1,3 +1,4 @@
+const { OFFLINE } = require('../../utils/music/lavalink.js');
 const { ApplicationCommandOptionType, EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder } = require('discord.js');
 const config = require('../../config.js');
 const musicIcons = require('../../UI/icons/musicicons.js');
@@ -66,12 +67,12 @@ async function play(client, interaction, lang) {
             return interaction.reply({ embeds: [embed], ephemeral: true });
         }
 
-        if (!client.riffy.nodes || client.riffy.nodes.size === 0) {
+        if (!client.riffy?.leastUsedNodes.length) {
             const embed = new EmbedBuilder()
                 .setColor('#ff0000')
                 .setAuthor({ name: lang.play.embed.error, iconURL: musicIcons.alertIcon, url: config.SupportServer })
                 .setFooter({ text: lang.footer, iconURL: musicIcons.heartIcon })
-                .setDescription(lang.play.embed.noLavalinkNodes);
+                .setDescription(OFFLINE);
             return interaction.reply({ embeds: [embed], ephemeral: true });
         }
 
@@ -110,7 +111,7 @@ async function play(client, interaction, lang) {
             }
         } else {
             // --- Lavalink resolve ---
-            const resolve = await client.riffy.resolve({ query, requester: interaction.user.username });
+            const resolve = await client.riffy.resolve({ node: player.node, query, requester: interaction.user.username });
             const { loadType, playlistInfo } = resolve;
             const tracks = getTracksFromResolve(resolve);
 
@@ -122,7 +123,7 @@ async function play(client, interaction, lang) {
                     requesters.set(track.info.uri, interaction.user.username);
                 }
 
-                if (!player.playing && !player.paused) player.play();
+                await client.riffy.playIfIdle(player);
 
                 const playlistEmbed = new EmbedBuilder()
                     .setColor(config.embedColor)
@@ -139,7 +140,7 @@ async function play(client, interaction, lang) {
                 player.queue.add(track);
                 requesters.set(track.info.uri, interaction.user.username);
 
-                if (!player.playing && !player.paused) player.play();
+                await client.riffy.playIfIdle(player);
 
                 const trackEmbed = new EmbedBuilder()
                     .setColor(config.embedColor)
@@ -200,7 +201,7 @@ async function play(client, interaction, lang) {
                         player.queue.add(selectedTrack);
                         requesters.set(selectedTrack.info.uri, interaction.user.username);
 
-                        if (!player.playing && !player.paused) player.play();
+                        await client.riffy.playIfIdle(player);
 
                         const successEmbed = new EmbedBuilder()
                             .setColor(config.embedColor)
@@ -215,7 +216,11 @@ async function play(client, interaction, lang) {
                         await i.editReply({ embeds: [successEmbed], components: [] }).catch(() => {});
                         setTimeout(() => { i.message.delete().catch(() => {}); }, 3000);
                     } catch (err) {
-                        console.error('Error handling select menu:', err);
+                        console.error('Error handling select menu:', err.message);
+                        await i.editReply({
+                            content: err.message === OFFLINE ? OFFLINE : '❌ 播放失敗，請確認語音連線後再試。',
+                            embeds: [], components: []
+                        }).catch(() => {});
                     }
                 });
 
@@ -238,7 +243,7 @@ async function play(client, interaction, lang) {
 
         // --- Spotify playlist track queue ---
         for (const trackQuery of tracksToQueue) {
-            const resolve = await client.riffy.resolve({ query: trackQuery, requester: interaction.user.username });
+            const resolve = await client.riffy.resolve({ node: player.node, query: trackQuery, requester: interaction.user.username });
             const tracks = getTracksFromResolve(resolve);
             if (tracks.length > 0) {
                 const trackInfo = tracks[0];
@@ -247,7 +252,7 @@ async function play(client, interaction, lang) {
             }
         }
 
-        if (!player.playing && !player.paused) player.play();
+        await client.riffy.playIfIdle(player);
 
         const queuedEmbed = new EmbedBuilder()
             .setColor(config.embedColor)
@@ -262,7 +267,7 @@ async function play(client, interaction, lang) {
         console.error('Error processing play command:', error);
 
         const replyPayload = { 
-            content: "❌ 處理你的請求時發生錯誤。", 
+            content: error.message === OFFLINE ? OFFLINE : "❌ 無法載入或播放，請確認語音連線後再試。",
             ephemeral: false 
         };
 

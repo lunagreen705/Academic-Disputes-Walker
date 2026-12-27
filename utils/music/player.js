@@ -1,5 +1,5 @@
 // player.js
-const { Riffy, Player } = require("riffy");
+const { MusicRiffy } = require('./lavalink.js');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder, PermissionsBitField } = require("discord.js");
 const { requesters } = require("../../commands/music/play.js"); 
 const { Dynamic } = require("musicard");
@@ -39,17 +39,7 @@ async function sendMessageWithPermissionsCheck(channel, embed, attachment, actio
 }
 
 function initializePlayer(client) {
-    const nodes = config.nodes.map(node => ({
-        name: node.name,
-        host: node.host,
-        port: node.port,
-        password: node.password,
-        secure: node.secure,
-        reconnectTimeout: 5000,
-        reconnectTries: Infinity
-    }));
-
-    client.riffy = new Riffy(client, nodes, {
+    client.riffy = new MusicRiffy(client, config.nodes, {
         send: (payload) => {
             const guildId = payload.d.guild_id;
             if (!guildId) return;
@@ -57,14 +47,14 @@ function initializePlayer(client) {
             const guild = client.guilds.cache.get(guildId);
             if (guild) guild.shard.send(payload);
         },
-        defaultSearchPlatform: "ytmsearch",
-        restVersion: "v4",
-        bypassChecks: {
-        nodeFetchInfo: false
-    }
+        defaultSearchPlatform: "ytmsearch"
     });
-   client.riffy.on("nodeDisconnect", (node, reason) => {
-        console.log(`[ LAVALINK ] Node ${node.name} disconnected ❌ |`, JSON.stringify(reason));
+    client.riffy.on("nodeDisconnect", (node, { event, reason }) => {
+        const detail = String(reason || '').replace(/[\r\n]/g, ' ').slice(0, 140);
+        console.warn('[ LAVALINK ]', node.name, '斷線', event, detail, node.reconnectTimeout / 1000, '秒後重試');
+    });
+    client.riffy.on("playerMigrated", (player, from, to) => {
+        console.log('[ LAVALINK ] 播放器已恢復', from.name, '->', to.name);
     });
 
     client.riffy.on("nodeConnect", node => {

@@ -1,3 +1,4 @@
+const { OFFLINE } = require('../../utils/music/lavalink.js');
 const { ApplicationCommandOptionType, EmbedBuilder } = require('discord.js');
 const { getCollections } = require('../../utils/db/mongodb.js');
 const config = require("../../config.js");
@@ -61,6 +62,8 @@ async function playCustomPlaylist(client, interaction, lang) {
             return await interaction.editReply({ content: "❌ 歌單內沒有歌曲。" });
         }
 
+        if (!client.riffy?.leastUsedNodes.length) return interaction.editReply({ content: OFFLINE });
+
         // 建立 Lavalink 連線
         const player = client.riffy.createConnection({
             guildId: interaction.guildId,
@@ -69,8 +72,7 @@ async function playCustomPlaylist(client, interaction, lang) {
             deaf: true
         });
 
-        // 使用 Promise.all 加速讀取 (不再一首首等)
-        const promises = playlist.songs.map(async (song) => {
+        async function loadSong(song) {
             try {
                 // 判斷 song 是物件(DB) 還是舊格式
                 let rawInput = song.url || song.name || song; 
@@ -85,11 +87,11 @@ async function playCustomPlaylist(client, interaction, lang) {
                     query = cleanUrl || rawInput; // 如果清理失敗就用原網址
                 } else {
                     // 不是網址就當作歌名搜尋
-                    query = `ytsearch:${rawInput}`;
+                    query = rawInput;
                 }
 
                 const resolve = await client.riffy.resolve({
-                    query: query,
+                    node: player.node, query, source: "ytsearch",
                     requester: interaction.user.username
                 });
 
@@ -99,10 +101,14 @@ async function playCustomPlaylist(client, interaction, lang) {
                 console.error(`解析失敗: ${song.url || song.name}`, e);
                 return null;
             }
-        });
+        }
 
-        // 等待所有歌曲解析完成
-        const resolvedTracks = await Promise.all(promises);
+        // Keep the original order without flooding the public nodes on failover.
+        const resolvedTracks = [];
+        for (let i = 0; i < playlist.songs.length; i += 3) {
+            if (!client.riffy.leastUsedNodes.length) break;
+            resolvedTracks.push(...await Promise.all(playlist.songs.slice(i, i + 3).map(loadSong)));
+        }
         const validTracks = resolvedTracks.filter(track => track !== null);
 
         if (validTracks.length > 0) {
@@ -110,7 +116,7 @@ async function playCustomPlaylist(client, interaction, lang) {
                 player.queue.add(track);
             }
             
-            if (!player.playing && !player.paused) player.play();
+            await client.riffy.playIfIdle(player);
             
             // 只有第一次播放時設定音量
             // player.setVolume(50); 
@@ -125,12 +131,12 @@ async function playCustomPlaylist(client, interaction, lang) {
 
             await interaction.editReply({ embeds: [embed] });
         } else {
-            await interaction.editReply({ content: "❌ 無法載入任何歌曲 (可能網址格式錯誤或無法搜尋)。" });
+            await interaction.editReply({ content: client.riffy.leastUsedNodes.length ? "❌ 無法載入任何歌曲，請檢查網址或歌名。" : OFFLINE });
         }
 
     } catch (error) {
         console.error('Error playing custom playlist:', error);
-        await interaction.editReply({ content: "❌ 發生未知錯誤，請查看後台日誌。" }).catch(() => {});
+        await interaction.editReply({ content: error.message === OFFLINE ? OFFLINE : "❌ 自訂歌單播放失敗，請稍後再試。" }).catch(() => {});
     }
 }
 
