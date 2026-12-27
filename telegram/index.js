@@ -63,7 +63,7 @@ async function main({ admin, token, uri, port, feed }) {
             connect: async () => { await mongo.connect(); await db.command({ ping: 1 }); },
             create: async (username, botId) => {
                 const store = createPublications(db, botId, admin);
-                await store.prepare();
+                await Promise.all([store.prepare(), readers.prepare()]);
                 return createNotices({
                     admin, username, bot, readers, store, feed, report,
                     active: () => !signal.aborted && health.state === 'ready'

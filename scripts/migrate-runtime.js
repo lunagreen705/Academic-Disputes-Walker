@@ -38,7 +38,8 @@ async function migrate({ client, profiles, runtime }, data, apply = false) {
             const old = balances[_id];
             const existing = await profiles.findOne({ _id }, { session });
             const points = existing?.affection ?? old?.affection;
-            if (!Number.isSafeInteger(points) || points < 0 || existing?.pendingMorning?.length ||
+            if (existing?.affection === null || !Number.isSafeInteger(points) || points < 0 ||
+                existing?.pendingMorning?.length ||
                 (existing?.affection !== undefined && old && !data.profilesAuthoritative &&
                     (old.affection !== points || old.lastGreetDate !== existing.lastGreetDate ||
                     (old.greetCountToday || 0) !== (existing.greetCountToday || 0)))) throw Error('Balance conflict');

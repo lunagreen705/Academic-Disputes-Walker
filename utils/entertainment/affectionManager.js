@@ -299,7 +299,10 @@ async function getAffectionLeaderboard(limit) {
     if (process.env.BOT_STATE_STORAGE === 'mongo') await require('../db/mongodb').ensureRuntime();
     // Stable ties retain legacy insertion order, then Mongo cursor order.
     // Only keep the best candidates from each batch and unmerged legacy balances.
-    const legacy = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection || 0]));
+    const legacy = new Map();
+    if (useProfiles) {
+        for (const id of Object.keys(userAffectionData)) legacy.set(id, userAffectionData[id].affection || 0);
+    }
     const top = [];
     const size = Number.isSafeInteger(limit) && limit >= 0 ? limit : Infinity;
     if (!size) return [];
@@ -320,7 +323,13 @@ async function getAffectionLeaderboard(limit) {
     }
     trim();
     const newer = top.splice(0);
-    for (const [id, value] of legacy) offer(id, value);
+    if (useProfiles) {
+        for (const [id, value] of legacy) offer(id, value);
+    } else {
+        for (const id in userAffectionData) {
+            if (Object.hasOwn(userAffectionData, id)) offer(id, userAffectionData[id].affection || 0);
+        }
+    }
     for (const row of newer) top.push(row);
     trim();
     return top.slice(0, limit);

@@ -18,23 +18,34 @@ const {
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
 const fetch = require('node-fetch');
 const fs = require('fs');
+const { pipeline } = require('node:stream/promises');
 const path = require('path');
 const os = require('os');
 
-// 快取機制
-const cache = {
-  folders: new Map(),
-  foldersLastFetched: new Map(),
-  folderBooks: new Map(),
-  folderBooksLastFetched: new Map(),
-  searchResults: new Map(),
-  searchResultsLastFetched: new Map(),
-  cacheTTL: 1000 * 60 * 5, // 5 分鐘快取
-};
-
-function isCacheValid(lastFetched) {
-  return (Date.now() - lastFetched) < cache.cacheTTL;
+// Share an in-flight read and bound both values and keys, including searches
+// that will never be requested again. Errors are never cached.
+function cached(fetchRows, failure) {
+  const entries = new Map();
+  return function read(key) {
+    const current = entries.get(key);
+    if (current && current.until > Date.now()) return current.value;
+    entries.delete(key);
+    if (entries.size >= 128) entries.delete(entries.keys().next().value);
+    const entry = { until: Infinity };
+    entry.value = Promise.resolve().then(() => fetchRows(key)).then(value => {
+      entry.until = Date.now() + 300000;
+      return value;
+    }, error => {
+      if (entries.get(key) === entry) entries.delete(key);
+      throw new Error(failure + error.message);
+    });
+    entries.set(key, entry);
+    return entry.value;
+  };
 }
+const getCachedFolders = cached(listSubfolders, '無法獲取資料夾: ');
+const getCachedBooksInFolder = cached(listBooksAtLevel, '無法獲取書籍: ');
+const getCachedSearchResults = cached(searchBooks, '無法搜尋書籍: ');
 
 // 統一回應函式
 async function safeInteractionReply(interaction, content, options = {}) {
@@ -47,51 +58,6 @@ async function safeInteractionReply(interaction, content, options = {}) {
     }
   } catch (error) {
     // 避免在已有錯誤處理的情況下重複回應
-  }
-}
-
-// 快取函式
-async function getCachedFolders(parentId = null) {
-  const cacheKey = parentId || 'root';
-  if (cache.folders.has(cacheKey) && isCacheValid(cache.foldersLastFetched.get(cacheKey) ?? 0)) {
-    return cache.folders.get(cacheKey);
-  }
-  try {
-    const folders = await listSubfolders(parentId);
-    cache.folders.set(cacheKey, folders);
-    cache.foldersLastFetched.set(cacheKey, Date.now());
-    return folders;
-  } catch (error) {
-    throw new Error(`無法獲取資料夾: ${error.message}`);
-  }
-}
-
-async function getCachedBooksInFolder(folderId) {
-  const cacheKey = folderId || 'root';
-  if (cache.folderBooks.has(cacheKey) && isCacheValid(cache.folderBooksLastFetched.get(cacheKey) ?? 0)) {
-    return cache.folderBooks.get(cacheKey);
-  }
-  try {
-    const books = await listBooksAtLevel(folderId);
-    cache.folderBooks.set(cacheKey, books);
-    cache.folderBooksLastFetched.set(cacheKey, Date.now());
-    return books;
-  } catch (error) {
-    throw new Error(`無法獲取書籍: ${error.message}`);
-  }
-}
-
-async function getCachedSearchResults(keyword) {
-  if (cache.searchResults.has(keyword) && isCacheValid(cache.searchResultsLastFetched.get(keyword) ?? 0)) {
-    return cache.searchResults.get(keyword);
-  }
-  try {
-    const results = await searchBooks(keyword);
-    cache.searchResults.set(keyword, results);
-    cache.searchResultsLastFetched.set(keyword, Date.now());
-    return results;
-  } catch (error) {
-    throw new Error(`無法搜尋書籍: ${error.message}`);
   }
 }
 
@@ -292,19 +258,17 @@ module.exports = {
             return safeInteractionReply(interaction, `❌ 不支援的檔案格式：.${ext}`);
           }
 
+          let directory;
           try {
-            const tempFilePath = path.join(os.tmpdir(), `${Date.now()}_${attachment.name}`);
-
+            directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'walker-upload-'));
+            const tempFilePath = path.join(directory, 'content');
             const response = await fetch(attachment.url);
-            if (!response.ok) throw new Error('下載檔案失敗');
-
-            const buffer = await response.buffer();
-            fs.writeFileSync(tempFilePath, buffer);
-
-            // 上傳到你指定的 LIBRARY_FOLDER_ID 資料夾
+            if (!response.ok) {
+              response.body?.destroy();
+              throw new Error('下載檔案失敗');
+            }
+            await pipeline(response.body, fs.createWriteStream(tempFilePath, { flags: 'wx', mode: 0o600 }));
             const uploadedFile = await uploadBook(tempFilePath, attachment.name);
-
-            fs.unlinkSync(tempFilePath);
 
             return safeInteractionReply(
               interaction,
@@ -313,6 +277,9 @@ module.exports = {
           } catch (error) {
             console.error(`[ERROR] Upload failed: ${error.message}`);
             return safeInteractionReply(interaction, `❌ 上傳失敗：${error.message}`);
+          } finally {
+            if (directory) await fs.promises.rm(directory, { recursive: true, force: true })
+              .catch(error => console.warn('[LIBRARY] Cleanup failed', error.code));
           }
         }
 

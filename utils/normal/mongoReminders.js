@@ -48,13 +48,15 @@ async function openReminders(rows, send, now = Date.now) {
             return true;
         } finally { active.delete(id); }
     }
+    function due(row, at) {
+        const { task } = row;
+        return !active.has(row._id) && (receipts.has(row._id) || (task.enabled && row.until <= at &&
+            (at >= (task.retryAt ?? task.nextAt) || (task.end_date && Date.parse(task.end_date) < at)
+                || (task.occurrence_count && task.executedCount >= task.occurrence_count))));
+    }
     async function run(row) {
         const { _id: id, task } = row;
-        if (active.has(id)) return;
         const at = now();
-        if (!receipts.has(id) && (!task.enabled || row.until > at ||
-            (at < (task.retryAt ?? task.nextAt) && !(task.end_date && Date.parse(task.end_date) < at)
-                && !(task.occurrence_count && task.executedCount >= task.occurrence_count)))) return;
         active.add(id);
         try {
             if (!receipts.has(id)) {
@@ -73,7 +75,10 @@ async function openReminders(rows, send, now = Date.now) {
     }
     return {
         list: () => Array.from(tasks.values(), row => ({ ...row.task })),
-        tick: async () => { await Promise.all([...tasks.values()].map(run)); },
+        async tick() {
+            const at = now();
+            await Promise.all([...tasks.values()].filter(row => due(row, at)).map(run));
+        },
         upsert: task => edit(task, false),
         remove: (id, userId) => edit({ id, userId }, true)
     };
