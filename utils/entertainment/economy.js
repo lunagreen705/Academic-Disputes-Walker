@@ -35,14 +35,15 @@ function createEconomy(getProfiles, legacy) {
         const profiles = getProfiles();
         let row = await profiles.findOne({ _id: userId });
         if (row?.affection === undefined) {
-            const old = legacy(userId) || {};
-            const points = old.affection ?? 0;
+            const old = legacy(userId);
+            // Missing players start at zero. Malformed existing records need review.
+            const points = old === undefined ? 0 : old?.affection;
             if (!Number.isSafeInteger(points) || points < 0) throw new InventoryError('請管理員核對舊餘額。');
             if (!row) await profiles.updateOne({ _id: userId }, { $setOnInsert: {
                 inventory: [], grantIds: [], equippedTitle: null
             } }, { upsert: true });
             await profiles.updateOne({ _id: userId, affection: { $exists: false } }, { $set: {
-                affection: points, lastGreetDate: old.lastGreetDate || '', greetCountToday: old.greetCountToday || 0
+                affection: points, lastGreetDate: old?.lastGreetDate || '', greetCountToday: old?.greetCountToday || 0
             } });
             row = await profiles.findOne({ _id: userId });
         }

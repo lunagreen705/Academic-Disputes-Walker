@@ -78,6 +78,8 @@ integration('an authenticated backup restores BSON and private state only to an 
     await profiles(src).insertOne(record);
     const data = await snapshot(src, { 'events/1-2.json': '[]' });
     const secret = randomBytes(32).toString('hex');
+    const malformed = await seal({ ...data, files: { '../escape.json': '{}' } }, secret);
+    await assert.rejects(open(malformed, secret), /檔案名稱/);
     const encrypted = await seal(data, secret);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'walker-restore-'));
     t.after(() => fs.rm(root, { force: true, recursive: true }));

@@ -71,7 +71,7 @@ test('admin authentication fails closed and writes are limited to registered che
     assert.equal((await fetch(url + '/retry/restore', { headers, method: 'POST' })).status, 409);
 });
 
-test('backup integrity check rejects invalid keys, traversal and missing tables', async () => {
+test('backup integrity check rejects invalid keys and missing tables', async () => {
     const secret = randomBytes(32).toString('hex');
     const bytes = await seal({ version: 1, tables: {}, files: { '../bad': '{}' } }, secret);
     await assert.rejects(open(bytes, randomBytes(32).toString('hex')));
@@ -109,4 +109,47 @@ test('Telegram group messages cannot use personal links and old codes are revoke
     const result = await cmd.execute({ bot: { sendMessage: (_, text) => text },
         msg: { chat: { type: 'group', id: -1 } }, match: cmd.pattern.exec('/me') });
     assert.match(result, /私訊/);
+});
+
+test('a missing or broken balance on an existing legacy record never seeds zero', async () => {
+    for (const old of [null, {}, { affection: -1 }, { affection: 1.5 }, { affection: '5' }]) {
+        const econ = createEconomy(() => ({
+            findOne: async () => null,
+            updateOne: () => assert.fail('invalid balances must not be written')
+        }), () => old);
+        await assert.rejects(econ.profile('100000000000000001'), /舊餘額/);
+    }
+});
+
+test('paid draw confirmation checks the caller, price, pause switch and expiry before drawing', async t => {
+    const cmd = require('../commands/entertainment/draw');
+    const economy = require('../utils/entertainment/economy');
+    const original = process.env;
+    process.env = { ...original, BASE_ECONOMY: '1', BASE_DRAW_COST: '2', BASE_DRAW_PAUSED: '0' };
+    t.after(() => { process.env = original; });
+    const draw = t.mock.method(economy, 'draw', async () => ({
+        reward: { name: '天文鐘', rarity: 'SR' }, cost: 2, balance: 0
+    }));
+    const user = { id: '100000000000000001' };
+    const id = '200000000000000001';
+    const prompt = await cmd.run({}, {
+        id, user, options: { getString: () => '異常物品' }, reply: value => value
+    });
+    assert.ok(prompt.ephemeral);
+    const customId = prompt.components[0].components[0].custom_id;
+    const click = (by = user, key = customId) => cmd.handleButton({
+        user: by, customId: key, deferUpdate: async () => {}, reply: x => x, editReply: x => x
+    });
+    await click({ id: '100000000000000002' });
+    await click(user, customId.replace(/\d+$/, '1'));
+    process.env.BASE_DRAW_COST = '3';
+    await click();
+    process.env.BASE_DRAW_COST = '2';
+    process.env.BASE_DRAW_PAUSED = '1';
+    await click();
+    assert.equal(draw.mock.callCount(), 0);
+    process.env.BASE_DRAW_PAUSED = '0';
+    assert.match((await click()).content, /剩餘 0 點/);
+    assert.equal(draw.mock.callCount(), 1);
+    assert.deepEqual(draw.mock.calls[0].arguments.slice(0, 3), [user.id, id, '異常物品']);
 });

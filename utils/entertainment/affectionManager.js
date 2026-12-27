@@ -248,7 +248,7 @@ function addAffection(userId, amount = 1, today = getTodayDateStr()) {
 function getAffection(userId) {
     if (useProfiles) return require('./economy').profile(userId).then(row => row.affection);
     // Reading a balance must not reset a daily claim, even across midnight.
-    return userAffectionData[userId]?.affection ?? 0;
+    return legacyProfile(userId)?.affection ?? 0;
 }
 
 function getAffectionLevel(affection) {
@@ -279,6 +279,7 @@ function getRandomResponse(level, isSecretReveal = false) {
  * @returns {Array<{userId: string, affection: number}>} - 已排序的用戶好感度陣列
  */
 async function getAffectionLeaderboard(limit) {
+    if (loadFailed) throw Error('無法核對舊好感度檔案');
     if (useProfiles) {
         const { profiles } = require('../db/mongodb').getBaseStorage();
         const balances = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection]));
