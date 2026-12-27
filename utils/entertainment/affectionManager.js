@@ -9,18 +9,12 @@ const GH_USERNAME = process.env.GH_USERNAME;
 const GH_REPO     = process.env.GH_REPO;
 
 // === 路徑設定 ===
-const DATA_FILE      = process.env.BASE_AFFECTION_FILE || path.join(__dirname, '../../data/entertainment/affection/user_affection.json');
+const { DATA_FILE, userAffectionData, loadFailed, legacyProfile } = require('./legacyBalances').ledger();
 const GH_FILE_PATH   = 'data/entertainment/affection/user_affection.json';
 const RESPONSE_FILE  = path.join(__dirname, '../../data/entertainment/affection/affectionResponses.json');
 
 // === 資料容器 ===
-let userAffectionData   = {};
-let loadFailed = false;
-const useProfiles = process.env.BASE_ECONOMY === '1';
-function legacyProfile(id) {
-    if (loadFailed) throw new Error('無法核對舊好感度檔案');
-    return userAffectionData[id];
-}
+const useProfiles = process.env.BASE_ECONOMY === '1' || process.env.BOT_STATE_STORAGE === 'mongo';
 let affectionResponses  = {};
 
 
@@ -39,48 +33,39 @@ try {
     console.error('[AFFECTION MANAGER] ❌ 載入回應語句失敗：', err.message);
 }
 
-// === 初始化好感度資料 ===
-function initializeAffectionData() {
-    const dataDir = path.dirname(DATA_FILE);
-    try {
-        if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-
-        if (fs.existsSync(DATA_FILE)) {
-            const raw = fs.readFileSync(DATA_FILE, 'utf8');
-            userAffectionData = JSON.parse(raw);
-            if (!userAffectionData || typeof userAffectionData !== 'object' || Array.isArray(userAffectionData)) {
-                throw Error('好感度檔案格式錯誤');
-            }
-        } else {
-            if (process.env.BASE_AFFECTION_FILE) throw Error('找不到指定的好感度檔案');
-            userAffectionData = {};
-            fs.writeFileSync(DATA_FILE, JSON.stringify(userAffectionData, null, 2), 'utf8');
-        }
-
-    console.log(`${colors.cyan}[ AFFECTION ]${colors.reset} ${colors.green}好感度資料初始化完成 ✅${colors.reset}`);
-    } catch (err) {
-        loadFailed = true;
-        console.error('[AFFECTION MANAGER] ❌ 初始化好感度資料失敗：', err.message);
-    }
-}
-initializeAffectionData();
-
 // === 儲存並同步資料 ===
+// At most one active write plus one coalesced snapshot. The caller awaits
+// local durability. GitHub propagation has its own ordered, bounded queue.
+function latest(write) {
+    let active = Promise.resolve(), queued;
+    function enqueue(value) {
+        if (queued) {
+            queued.value = value;
+            return queued.done;
+        }
+        const next = queued = { value };
+        next.done = active.catch(() => {}).then(() => {
+            queued = undefined;
+            return write(next.value);
+        });
+        active = next.done;
+        return next.done;
+    }
+    enqueue.drain = () => active;
+    return enqueue;
+}
+const publish = latest(pushToGitHub);
+const persist = latest(async () => {
+    const json = JSON.stringify(userAffectionData, null, 2);
+    await fs.promises.writeFile(DATA_FILE + '.tmp', json, { mode: 0o600 });
+    await fs.promises.rename(DATA_FILE + '.tmp', DATA_FILE);
+    if (!process.env.BASE_AFFECTION_FILE) {
+        publish(json).catch(err => console.error('[AFFECTION MANAGER] GitHub', err.code || err.name));
+    }
+});
 function saveData() {
     if (useProfiles || loadFailed) return;
-    try {
-        if (typeof userAffectionData !== 'object' || !userAffectionData) return;
-
-        const json = JSON.stringify(userAffectionData, null, 2);
-        fs.writeFileSync(DATA_FILE, json, 'utf8');
-        console.log('[AFFECTION MANAGER] 💾 本地好感度資料已儲存。');
-
-        if (!process.env.BASE_AFFECTION_FILE) pushToGitHub(json).catch(err =>
-            console.error('[AFFECTION MANAGER] ❌ 推送 GitHub 時發生錯誤：', err.message)
-        );
-    } catch (err) {
-        console.error('[AFFECTION MANAGER] ❌ 儲存好感度資料失敗：', err.message);
-    }
+    return persist();
 }
 
 // === 推送至 GitHub ===
@@ -96,6 +81,7 @@ async function pushToGitHub(content) {
 
     try {
         const res = await fetch(apiUrl, {
+            signal: AbortSignal.timeout(10000),
             headers: {
                 'Authorization': `Bearer ${GH_TOKEN}`,
                 'User-Agent':    'Discord-Bot',
@@ -108,11 +94,10 @@ async function pushToGitHub(content) {
             currentSha     = fileData.sha;
             remoteContent  = Buffer.from(fileData.content, 'base64').toString('utf8');
         } else if (res.status !== 404) {
-            throw new Error(await res.text());
+            throw Object.assign(Error('GitHub 同步失敗'), { status: res.status });
         }
     } catch (err) {
-        console.error('[AFFECTION MANAGER] ❌ 擷取 GitHub 資料失敗：', err.message);
-        return;
+        throw Object.assign(Error('GitHub read', { cause: err }), { code: 'EREAD' });
     }
 
     let final = content;
@@ -123,8 +108,7 @@ async function pushToGitHub(content) {
             const localData  = JSON.parse(content);
             final = JSON.stringify({ ...remoteData, ...localData }, null, 2);
         } catch (err) {
-            console.error('[AFFECTION MANAGER] ❌ 合併資料時發生錯誤：', err.message);
-            return;
+            throw Object.assign(Error('GitHub merge', { cause: err }), { code: 'EMERGE' });
         }
     }
 
@@ -136,6 +120,7 @@ async function pushToGitHub(content) {
         });
 
         const res = await fetch(apiUrl, {
+            signal: AbortSignal.timeout(10000),
             method:  'PUT',
             headers: {
                 'Authorization': `Bearer ${GH_TOKEN}`,
@@ -145,11 +130,11 @@ async function pushToGitHub(content) {
             body,
         });
 
-        if (!res.ok) throw new Error(await res.text());
+        if (!res.ok) throw Object.assign(Error('GitHub 同步失敗'), { status: res.status });
 
         console.log('[AFFECTION MANAGER] 🚀 好感度資料已成功同步至 GitHub。');
     } catch (err) {
-        console.error('[AFFECTION MANAGER] ❌ 推送至 GitHub 失敗：', err.message);
+        throw Object.assign(Error('GitHub write', { cause: err }), { code: 'EWRITE' });
     }
 }
 
@@ -202,8 +187,8 @@ function getGreetCount(userId, today = getTodayDateStr()) {
     return userAffectionData[userId].greetCountToday;
 }
 
-function addAffection(userId, amount = 1, today = getTodayDateStr()) {
-    if (useProfiles) return require('./economy').greet(userId, today, amount === 1).then(result => {
+function addAffection(userId, amount = 1, today = getTodayDateStr(), reservation) {
+    if (useProfiles) return require('./economy').greet(userId, today, amount === 1, reservation).then(result => {
         if (result && result.newAffection > 0 && result.newAffection % 5 === 0) {
             result.optionalSecretReveal = getRandomResponse(0, true);
         }
@@ -236,13 +221,12 @@ function addAffection(userId, amount = 1, today = getTodayDateStr()) {
         secret = getRandomResponse(0, true);
     }
 
-    if (changed || changedDuringAdd) saveData();
-
-    return {
+    const result = {
         greetDate: today,
         newAffection:         user.affection,
         optionalSecretReveal: secret,
     };
+    return changed || changedDuringAdd ? saveData().then(() => result) : result;
 }
 
 function getAffection(userId) {
@@ -280,36 +264,53 @@ function getRandomResponse(level, isSecretReveal = false) {
  */
 async function getAffectionLeaderboard(limit) {
     if (loadFailed) throw Error('無法核對舊好感度檔案');
+    if (process.env.BOT_STATE_STORAGE === 'mongo') await require('../db/mongodb').ensureRuntime();
+    // Stable ties retain legacy insertion order, then Mongo cursor order.
+    // Only keep the best candidates from each batch and unmerged legacy balances.
+    const legacy = new Map();
+    if (useProfiles) {
+        for (const id of Object.keys(userAffectionData)) legacy.set(id, userAffectionData[id].affection || 0);
+    }
+    const top = [];
+    const size = Number.isSafeInteger(limit) && limit >= 0 ? limit : Infinity;
+    if (!size) return [];
+    const trim = () => {
+        top.sort((a, b) => b.affection - a.affection);
+        if (top.length > size) top.length = size;
+    };
+    const offer = (userId, affection) => {
+        top.push({ userId, affection });
+        if (top.length >= size + 256) trim();
+    };
     if (useProfiles) {
         const { profiles } = require('../db/mongodb').getBaseStorage();
-        const balances = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection]));
         for await (const row of profiles.find({ affection: { $exists: true } }, { projection: { affection: 1 } })) {
-            balances.set(row._id, row.affection);
+            if (legacy.has(row._id)) legacy.set(row._id, row.affection);
+            else offer(row._id, row.affection);
         }
-        return [...balances].map(([userId, affection]) => ({ userId, affection }))
-            .sort((a, b) => b.affection - a.affection).slice(0, limit);
     }
-    // 1. 將 userAffectionData 物件轉換為陣列
-    //    Object.entries() 會將 { 'user1': { affection: 10 }, 'user2': { affection: 20 } }
-    //    轉換為 [ ['user1', { affection: 10 }], ['user2', { affection: 20 }] ]
-    const usersArray = Object.entries(userAffectionData).map(([userId, data]) => {
-        return {
-            userId: userId,
-            affection: data.affection || 0
-        };
-    });
-
-    // 2. 根據好感度由高到低排序
-    usersArray.sort((a, b) => b.affection - a.affection);
-
-    // 3. 根據傳入的 limit 參數回傳指定數量的用戶
-    return usersArray.slice(0, limit);
+    trim();
+    const newer = top.splice(0);
+    if (useProfiles) {
+        for (const [id, value] of legacy) offer(id, value);
+    } else {
+        for (const id in userAffectionData) {
+            if (Object.hasOwn(userAffectionData, id)) offer(id, userAffectionData[id].affection || 0);
+        }
+    }
+    for (const row of newer) top.push(row);
+    trim();
+    return top.slice(0, limit);
 }
 
 // === 匯出模組 ===
 module.exports = {
     legacyProfile,
     saveData,
+    async flush() {
+        try { await persist.drain(); }
+        finally { await publish.drain(); }
+    },
     getTodayDateStr,
     hasGreetedToday,
     getGreetCount,

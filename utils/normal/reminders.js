@@ -33,6 +33,13 @@ function prepare(task, now) {
     return { ...task, nextAt };
 }
 
+// Wait for every receipt even if one write fails early.
+async function settleWrites(operations) {
+    const results = await Promise.allSettled(operations);
+    const failed = results.find(row => row.status === 'rejected');
+    if (failed) throw failed.reason;
+}
+
 function createReminders(initial, write, send, now = Date.now) {
     if (!Array.isArray(initial)) throw new Error('個人提醒格式錯誤');
     let tasks = initial.map(task => prepare(task, now()));
@@ -111,13 +118,16 @@ function createReminders(initial, write, send, now = Date.now) {
 
     async function tick() {
         if (dirty) commit(tasks);
-        const due = tasks.filter(t => t.enabled && !busy.has(key(t)));
+        const time = now();
+        const due = tasks.filter(t => t.enabled && !busy.has(key(t)) &&
+            ((t.retryAt ?? t.nextAt) <= time || (t.end_date && Date.parse(t.end_date) < time) ||
+                (t.occurrence_count && t.executedCount >= t.occurrence_count)));
         // Each reminder can be in flight at most once. Re-read the current list
         // before replacing a row so concurrent completions preserve other edits.
-        await Promise.all(due.map(deliver));
+        await settleWrites(due.map(deliver));
     }
 
-    return { list: () => tasks.map(t => ({ ...t })), tick, upsert, remove };
+    return { list: () => tasks.map(t => ({ ...t })), tick, upsert, remove, flush() { if (dirty) commit(tasks); } };
 }
 
-module.exports = { createReminders, nextOccurrence };
+module.exports = { createReminders, nextOccurrence, settleWrites };

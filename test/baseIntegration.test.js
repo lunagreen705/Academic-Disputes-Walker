@@ -74,10 +74,18 @@ integration('an authenticated backup restores BSON and private state only to an 
     }
     const src = scoped('source'), dest = scoped('restored');
     const profiles = client => client.db('Academic-Disputes-base').collection('Profiles');
+    const runtime = client => client.db('Academic-Disputes-base').collection('Runtime');
+    await runtime(src).insertOne({ _id: 'runtime-v1', tasks: 3 });
+    await src.db('Telegram-Bot').collection('Works').insertOne({ _id: 'book' });
     const record = { _id: alice, affection: 6, updated: new Date(), image: Buffer.from('fixture') };
     await profiles(src).insertOne(record);
     const data = await snapshot(src, { 'events/1-2.json': '[]' });
     const secret = randomBytes(32).toString('hex');
+    const legacy = { ...data, version: 1, tables: { ...data.tables } };
+    for (const name of ['Academic-Disputes-base/Runtime', 'Telegram-Bot/Works',
+        'Telegram-Bot/Publications', 'Telegram-Bot/PixivWatch']) delete legacy.tables[name];
+    assert.equal((await open(await seal(legacy, secret), secret)).version, 1);
+    await assert.rejects(open(await seal({ ...legacy, version: 2 }, secret), secret));
     const malformed = await seal({ ...data, files: { '../escape.json': '{}' } }, secret);
     await assert.rejects(open(malformed, secret), /檔案名稱/);
     const encrypted = await seal(data, secret);
@@ -85,6 +93,8 @@ integration('an authenticated backup restores BSON and private state only to an 
     t.after(() => fs.rm(root, { force: true, recursive: true }));
     const restored = await open(encrypted, secret);
     await restore(dest, restored, path.join(root, 'clean'));
+    assert.equal((await runtime(dest).findOne({ _id: 'runtime-v1' })).tasks, 3);
+    assert.ok(await dest.db('Telegram-Bot').collection('Works').findOne({ _id: 'book' }));
     const row = await profiles(dest).findOne({ _id: alice });
     assert.deepEqual(row.updated, record.updated);
     assert.equal(row.affection, 6);
@@ -100,6 +110,7 @@ integration('reader subscriptions reuse legacy chat IDs and exclude groups and d
     const { createReaders } = require('../telegram/readers');
     const records = db.collection('Subscribers');
     const readers = createReaders(records);
+    await readers.prepare();
     await records.insertMany([{ chatId: 11 }, { chatId: 11 }, { chatId: -44 }, { chatId: '12' }]);
     assert.equal(await readers.join(11), false);
     assert.deepEqual(await readers.list(), [11]);
@@ -234,4 +245,134 @@ integration('Pixiv suggestions are durable and require author approval to enter 
     assert.deepEqual((await store.getWatch()).pending, []);
     assert.equal(await store.removeWork('新章'), true);
     assert.equal((await store.works(0)).length, 0);
+});
+
+integration('runtime migration previews, refuses conflicts, keeps stale files from rescheduling a DM', async t => {
+    const { db, profiles } = await fixture(t);
+    const { migrate } = require('../scripts/migrate-runtime');
+    const { openReminders } = require('../utils/normal/mongoReminders');
+    const runtime = db.collection('Runtime');
+    const storage = { client: db.client, profiles, runtime };
+    const source = {
+        balances: { [alice]: { affection: 5 } },
+        pending: [{ userId: alice, id: item, score: 93, roll: 0.13, day: '2026-12-27' }],
+        reminders: [{ id: 'test', userId: alice, action: 'sendDirectMessage', enabled: true, nextAt: 1, occurrence_count: 1 }]
+    };
+    assert.equal((await migrate(storage, source)).applied, false);
+    assert.equal(await profiles.countDocuments(), 0);
+    await profiles.insertOne({ _id: alice, affection: 0 });
+    await assert.rejects(migrate(storage, source, true), /conflict/);
+    assert.equal(await runtime.countDocuments(), 0);
+    await profiles.updateOne({ _id: alice }, { $unset: { affection: '' } });
+    await migrate(storage, source, true);
+    const row = await profiles.findOne({ _id: alice });
+    assert.equal(row.affection, 5);
+    assert.deepEqual(row.pendingMorning, source.pending);
+    let sent = 0;
+    const open = () => openReminders(runtime, async () => { sent++; });
+    const one = await open(), two = await open();
+    await Promise.all([one.tick(), two.tick()]);
+    assert.equal(sent, 1);
+    assert.ok((await migrate(storage, source, true)).alreadyMigrated);
+    const three = await open();
+    assert.deepEqual(three.list(), []);
+    assert.ok(await three.upsert(source.reminders[0]));
+    const four = await open();
+    assert.ok(await four.remove('test', alice));
+    await three.tick();
+    assert.equal(sent, 1);
+});
+
+integration('sign-in stores one pending roll with credit and retries a lost receipt without another reward', async t => {
+    const { economy, profiles, bag } = await fixture(t);
+    const day = '2026-12-27';
+    const reservation = { day, userId: alice, id: item, score: 99, roll: 0.14 };
+    const greet = () => economy.greet(alice, day, true, reservation);
+    assert.equal((await Promise.all([greet(), greet()])).filter(Boolean).length, 1);
+    const row = await profiles.findOne({ _id: alice });
+    assert.deepEqual(row.pendingMorning, [reservation]);
+    assert.equal(row.affection, 2);
+    const vm = require('node:vm');
+    const mod = {};
+    let drop = true, draws = 0;
+    const collection = {
+        findOne: (...args) => profiles.findOne(...args),
+        updateOne: (filter, update) => {
+            if (drop && update.$pull) { drop = false; throw Error('offline'); }
+            return profiles.updateOne(filter, update);
+        }
+    };
+    const modules = {
+        'node:path': require('node:path'), './inventoryManager': { ...bag, InventoryError: Error },
+        './deckManager': { drawFromDeck: () => 'test' + ++draws },
+        '../db/mongodb': { getBaseStorage: () => ({ profiles: collection }) }
+    };
+    vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../utils/entertainment/morningRewards'), 'utf8'), {
+        __dirname, process: { env: { BOT_STATE_STORAGE: 'mongo' } }, module: mod, require: k => modules[k]
+    });
+    assert.ok((await mod.exports.deliver(alice)).retry);
+    assert.ok((await mod.exports.deliver(alice)).confirmed);
+    const after = await profiles.findOne({ _id: alice });
+    assert.equal(draws, 1);
+    assert.equal(after.inventory.length, 1);
+    assert.equal(after.pendingMorning.length, 0);
+});
+
+integration('publication wake follows a schedule, expired lease and a restart with no duplicate sends', async t => {
+    const { db } = await fixture(t);
+    const { createPublications } = require('../telegram/publications');
+    const { createNotices } = require('../telegram/notices');
+    const store = createPublications(db, 34, 7);
+    await store.prepare();
+    let now = 0;
+    const sent = [];
+    const service = () => createNotices({ store, admin: 7, now: () => now,
+        readers: { list: async () => [44], has: async () => true }, wait: async () => {},
+        bot: { sendMessage: async id => sent.push(id) }, report: assert.fail });
+    assert.equal(await store.publicationDue(), Infinity);
+    await store.schedule({ key: 'one', due: 1000, entry: { text: 'a\nb\nc', rows: [] } });
+    assert.equal(await store.publicationDue(), 1000);
+    const old = await store.claim(1000);
+    assert.equal(await store.publicationDue(), old.leaseUntil);
+    const first = service();
+    now = old.leaseUntil - 1;
+    await first.tick();
+    assert.deepEqual(sent, []);
+    now++;
+    await first.tick();
+    assert.deepEqual(sent, [44, 7]);
+    await first.drain();
+    const restarted = service();
+    await restarted.tick();
+    await restarted.drain();
+    assert.deepEqual(sent, [44, 7]);
+});
+
+integration('a reminder checkpoint timeout retries only the database receipt', async t => {
+    const { db } = await fixture(t);
+    const { openReminders } = require('../utils/normal/mongoReminders');
+    const rows = db.collection('Runtime');
+    let sends = 0, blocked = true;
+    const open = () => openReminders({
+        find: f => rows.find(f), findOne: f => rows.findOne(f),
+        insertOne: row => rows.insertOne(row),
+        replaceOne: (f, row) => rows.replaceOne(f, row),
+        async deleteOne(f) {
+            if (blocked) { blocked = false; throw Error('timeout'); }
+            return rows.deleteOne(f);
+        }
+    }, async () => { sends++; });
+    const worker = await open();
+    await worker.upsert({ id: 'receipt', userId: alice, enabled: true, action: 'sendDirectMessage',
+        nextAt: 42, occurrence_count: 1 });
+    await assert.rejects(worker.tick(), /timeout/);
+    await worker.upsert({ id: 'next', userId: alice, enabled: true, action: 'sendDirectMessage',
+        nextAt: 43, occurrence_count: 1 });
+    await worker.flush();
+    await worker.flush();
+    assert.equal(sends, 1);
+    assert.deepEqual((await open()).list().map(row => row.id), ['next']);
+    await Promise.all([worker.tick(), worker.tick()]);
+    assert.equal(sends, 2);
+    assert.equal((await open()).list().length, 0);
 });

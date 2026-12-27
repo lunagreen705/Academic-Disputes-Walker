@@ -5,6 +5,16 @@ const isReader = id => Number.isSafeInteger(id) && id > 0;
 
 function createReaders(collection) {
     return {
+        // Re-check opt-outs before every send, including installations with
+        // duplicate legacy chat IDs. A unique constraint would break them.
+        async prepare() {
+            try { await collection.createIndex({ chatId: 1 }); }
+            catch (error) {
+                if (![85, 86].includes(error.code)) throw error;
+                const indexes = await collection.listIndexes().toArray();
+                if (!indexes.some(index => Object.keys(index.key)[0] === 'chatId')) throw error;
+            }
+        },
         async join(chatId) {
             if (!isReader(chatId)) throw Error('Invalid reader');
             try {

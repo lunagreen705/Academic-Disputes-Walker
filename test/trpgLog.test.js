@@ -1067,3 +1067,42 @@ test('pc editor and logout issue and revoke a private invitation with a mounted 
         }
     }
 });
+
+test('idle channel misses are bounded, expire and cannot hide the first message after /log new', async () => {
+    let now = 0;
+    const db = database();
+    const states = db.trpgLogStateCollection;
+    const find = states.findOne.bind(states);
+    let reads = 0;
+    states.findOne = filter => { reads++; return find(filter); };
+    const store = storeModule.createLogStore(db, { now: () => new Date(now) });
+    await Promise.all(Array.from({ length: 1000 }, () => store.append(a, chat('idle'))));
+    assert.equal(reads, 1);
+    now += 60000;
+    await store.append(a, chat('expired'));
+    assert.equal(reads, 2);
+    await Promise.all([store.command(a, 'new', '新劇本'), store.append(a, chat('first'))]);
+    assert.deepEqual((await store.command(a, 'end')).records.map(e => e.text), ['first']);
+    states.findOne = () => { throw Error('offline'); };
+    await assert.rejects(store.append(b, chat('offline')), /offline/);
+    states.findOne = find;
+    await store.append(b, chat('retry'));
+    assert.equal(db.trpgLogEntryCollection.rows.length, 1);
+});
+
+test('log drain waits for a delayed attachment and the message queued behind it', async () => {
+    const db = database();
+    const store = storeModule.createLogStore(db);
+    await store.command(a, 'new', 'test');
+    let release, finished = false;
+    const first = store.append(a, () => new Promise(resolve => { release = resolve; }));
+    const next = store.append(a, chat('next'));
+    store.close();
+    const drained = store.drain().then(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    release(chat('first'));
+    await drained;
+    assert.equal(db.trpgLogEntryCollection.rows.length, 2);
+    await Promise.all([first, next]);
+});

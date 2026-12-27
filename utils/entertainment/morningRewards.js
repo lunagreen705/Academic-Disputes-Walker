@@ -9,7 +9,9 @@ const directory = process.env.MORNING_REWARD_DIR || path.join(__dirname, '../../
 const file = path.join(directory, 'morning-pending.json');
 const active = new Set();
 let pending;
-let timer;
+let timer, running;
+const mongo = process.env.BOT_STATE_STORAGE === 'mongo';
+function profiles() { return require('../db/mongodb').getBaseStorage().profiles; }
 
 function read() {
     if (!pending) {
@@ -29,6 +31,7 @@ function save(next) {
 
 // 首次問候先落盤，再累計好感。重試沿用原訊息編號、評分、稀有度抽值。
 function reserve(userId, id, day) {
+    if (mongo) return { userId, id, day, score: Math.floor(Math.random() * 101), roll: Math.random() };
     const existing = read().find(x => x.userId === userId && x.day === day);
     if (existing) return existing.score;
     const score = Math.floor(Math.random() * 101);
@@ -43,7 +46,11 @@ async function deliver(userId) {
     let confirmed = false;
     try {
         // MongoDB 以最後入帳日防重，必須先補舊日；任一筆失敗就暫停該玩家。
-        const queue = read().filter(x => x.userId === userId).sort((a, b) => a.day.localeCompare(b.day));
+        const collection = mongo && profiles();
+        const queue = collection
+            ? (await collection.findOne({ _id: userId }, { projection: { pendingMorning: 1 } }))?.pendingMorning || []
+            : read().filter(x => x.userId === userId);
+        queue.sort((a, b) => a.day.localeCompare(b.day));
         for (let entry of queue) {
             if (!entry.name) {
                 const name = decks.drawFromDeck('異常物品');
@@ -51,7 +58,13 @@ async function deliver(userId) {
                     throw new inventory.InventoryError('異常物品牌堆暫時無法使用。');
                 }
                 const prepared = { ...entry, name };
-                save(pending.map(x => x === entry ? prepared : x));
+                if (collection) {
+                    const result = await collection.updateOne({
+                        _id: userId, pendingMorning: { $elemMatch: { id: entry.id, name: { $exists: false } } }
+                    }, { $set: { 'pendingMorning.$.name': name } });
+                    // Another worker prepared this exact draw. Never publish a different name.
+                    if (!result.matchedCount) return { items, busy: true };
+                } else save(pending.map(x => x === entry ? prepared : x));
                 entry = prepared;
             }
             const item = await inventory.morningDrop(userId, entry.id, entry.day, entry.score,
@@ -59,7 +72,9 @@ async function deliver(userId) {
             // null 代表先前已入帳（包含寫入成功但連線中斷），也可安全移除。
             if (item) items.push(item);
             else confirmed = true;
-            save(pending.filter(x => x !== entry));
+            if (collection) {
+                await collection.updateOne({ _id: userId }, { $pull: { pendingMorning: { id: entry.id } } });
+            } else save(pending.filter(x => x !== entry));
         }
         return { items, confirmed };
     } catch (error) {
@@ -71,18 +86,33 @@ async function deliver(userId) {
 }
 
 async function retryPending() {
+    if (mongo) {
+        await require('../db/mongodb').ensureRuntime();
+        const rows = profiles().find({ 'pendingMorning.0': { $exists: true } }, { projection: { _id: 1 } });
+        for await (const row of rows) {
+            if (!timer) break;
+            await deliver(row._id);
+        }
+        return;
+    }
     const users = new Set(read().map(x => x.userId));
-    for (const userId of users) await deliver(userId);
+    for (const userId of users) {
+        if (!timer) break;
+        await deliver(userId);
+    }
 }
 
 function startRetries() {
     if (timer) return;
     const run = async () => {
         try {
-            await retryPending();
+            running = retryPending();
+            await running;
         } catch (error) {
             console.error('[ MORNING ] 無法讀取待發紀錄', error.message);
         }
+        running = null;
+        if (!timer) return;
         timer = setTimeout(run, 5 * 60_000);
         timer.unref();
     };
@@ -90,4 +120,10 @@ function startRetries() {
     timer.unref();
 }
 
-module.exports = { reserve, deliver, startRetries };
+function stopRetries() {
+    clearTimeout(timer);
+    timer = null;
+    return running;
+}
+
+module.exports = { reserve, deliver, startRetries, stopRetries };

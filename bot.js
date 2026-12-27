@@ -10,7 +10,10 @@ const config = require("./config.js");
 const colors = require("./UI/colors/colors");
 
 //========== 載入模組 ==========
-const { initializePlayer } = require("./utils/music/player.js");
+const { createLifecycle, bindProcess, closeServer } = require('./utils/ops/lifecycle');
+const db = require('./utils/db/mongodb');
+const morning = require('./utils/entertainment/morningRewards');
+const affection = require('./utils/entertainment/affectionManager');
 const services = require('./utils/ops/services');
 const logModule = require("./utils/trpgManager/logManager.js");
 const { saveToken, CLIENT_SECRET_PATH } = require('./utils/auth/oauth2.js');
@@ -27,20 +30,48 @@ const client = new Client({
   intents: Object.values(GatewayIntentBits),
 });
 client.config = config;
-initializePlayer(client);
+let server, player;
+const lifecycle = client.lifecycle = createLifecycle({
+    stop: {
+        http: () => closeServer(server),
+        monitor: () => client.ops.close(),
+        backup: () => client.backupJob?.destroy(),
+        scheduler: () => schedulerManager.stopScheduler(),
+        rewards: () => morning.stopRetries(),
+        logs: () => logModule.stopRetries()
+    },
+    flush: {
+        balances: () => affection.flush(),
+        logs: () => logModule.drain(),
+        reminders: () => schedulerManager.flushReminders()
+    },
+    close: {
+        music: () => player?.closePlayer(client),
+        discord: () => client.destroy(),
+        database: () => db.close()
+    }
+});
+module.exports = lifecycle;
+if (require.main === module) bindProcess(lifecycle);
+try {
+    player = require('./utils/music/player.js');
+    player.initializePlayer(client);
+} catch (error) {
+    console.warn('[ MUSIC ] 初始化失敗', error.name);
+}
 client.ops = services.install(client);
 
 // ========== 載入事件 ==========
 
 async function runEvent(name, run, ...args) {
-    try { await run(client, ...args); }
+    try { await lifecycle.run(() => client.ops.measure(name, () => run(client, ...args))); }
     catch (error) { client.ops.fail('事件 ' + name, error); }
 }
 const eventsPath = path.join(__dirname, "events");
-fs.readdir(eventsPath, (err, files) => {
+const eventsLoaded = new Promise(resolve => fs.readdir(eventsPath, (err, files) => {
   if (err) {
     console.error(`${colors.red}[ ERROR ] 無法讀取事件資料夾：${err.message}${colors.reset}`);
-    return;
+    return resolve();
   }
 
   files.forEach((file) => {
@@ -53,7 +84,7 @@ fs.readdir(eventsPath, (err, files) => {
         client.on(eventName, (...args) => runEvent(eventName, event, ...args));
         console.log(`${colors.cyan}[ EVENT ]${colors.reset} 舊式事件載入：${colors.yellow}${eventName}${colors.reset}`);
       } else if (event.name && typeof event.execute === "function") {
-        client.on(event.name, (...args) => runEvent(event.name, event.execute.bind(event), ...args));
+        client.on(event.name, (...args) => runEvent(file.slice(0, -3), event.execute.bind(event), ...args));
         console.log(`${colors.cyan}[ EVENT ]${colors.reset} 已載入事件：${colors.yellow}${event.name}${colors.reset}`);
       } else {
         console.warn(`${colors.red}[ EVENT ] 格式錯誤，跳過：${file}${colors.reset}`);
@@ -62,7 +93,8 @@ fs.readdir(eventsPath, (err, files) => {
       console.error(`${colors.red}[ ERROR ] 載入事件 ${file} 時發生錯誤：${err.message}${colors.reset}`);
     }
   });
-});
+  resolve();
+}));
 
 // ========== 載入指令  ==========
 
@@ -87,6 +119,7 @@ function loadCommands(dir) {
         });
         console.log(`${colors.cyan}[ COMMAND ]${colors.reset} 已載入指令：${colors.yellow}${command.name}${colors.reset}`);
       } catch (err) {
+        client.commandLoadFailed = true;
         console.error(`${colors.red}[ ERROR ] 無法載入指令 ${entry.name}：${err.message}${colors.reset}`);
       }
     }
@@ -97,20 +130,20 @@ loadCommands(path.join(__dirname, config.commandsDir));
 
 // ========== Bot Ready  ==========
 
-client.once("clientReady", async () => {
+client.once("clientReady", () => lifecycle.run(async () => {
   console.log('\n' + '─'.repeat(40));
   console.log(`${colors.magenta}${colors.bright}🤖 DISCORD BOT STATUS${colors.reset}`);
   console.log('─'.repeat(40));
   console.log(`${colors.cyan}[ SYSTEM ]${colors.reset} ${colors.green}Client logged as ${colors.yellow}${client.user.tag}${colors.reset}`);
-  console.log(`${colors.cyan}[ MUSIC ]${colors.reset} ${colors.green}Riffy 已初始化，正在連接音樂節點${colors.reset}`);
+  if (client.riffy) console.log(`${colors.cyan}[ MUSIC ]${colors.reset} ${colors.green}Riffy 已初始化，正在連接音樂節點${colors.reset}`);
   console.log(`${colors.cyan}[ TIME ]${colors.reset} ${colors.green}${new Date().toISOString().replace('T', ' ').split('.')[0]}${colors.reset}`);
-  try { client.riffy.init(client.user.id); }
+  try { client.riffy?.init(client.user.id); }
   catch (error) { client.ops.fail('Lavalink', error); }
 
   
     try {
         services.start(client);
-        require('./utils/entertainment/morningRewards').startRetries();
+        morning.startRetries();
 
         // ===            初始化排程器              ===
         // =========================================================
@@ -168,23 +201,22 @@ client.once("clientReady", async () => {
     } catch (err) {
         console.error(`${colors.red}[ ERROR ] 準備就緒過程中發生錯誤：${err.message}${colors.reset}`);
     }
-});
-
-
+}));
 
 // ========== Voice Packets  ==========
 
 client.on("raw", (d) => {
   const { GatewayDispatchEvents } = require("discord.js");
   if (![GatewayDispatchEvents.VoiceStateUpdate, GatewayDispatchEvents.VoiceServerUpdate].includes(d.t)) return;
-  client.riffy.updateVoiceState(d).catch(error => {
+  if (!client.riffy) return;
+  lifecycle.run(() => client.riffy.updateVoiceState(d)).catch(error => {
     console.warn('[ LAVALINK ] Discord 語音狀態更新失敗', error.name);
   });
 });
 
 // ========== 登入 BOT  ==========
 
-client.login(config.TOKEN || process.env.TOKEN).catch((e) => {
+eventsLoaded.then(() => !lifecycle.stopping && client.login(config.TOKEN || process.env.TOKEN)).catch((e) => {
   console.log('\n' + '─'.repeat(40));
   console.log(`${colors.magenta}${colors.bright}🔐 TOKEN VERIFICATION${colors.reset}`);
   console.log('─'.repeat(40));
@@ -248,7 +280,7 @@ try {
   });
 
   // 啟動伺服器，印出授權網址
-  app.listen(port, () => {
+  server = app.listen(port, () => {
     console.log('\n' + '─'.repeat(40));
     console.log(`${colors.magenta}${colors.bright}🌐 SERVER STATUS${colors.reset}`);
     console.log('─'.repeat(40));
@@ -260,5 +292,5 @@ try {
 } catch (error) {
   console.warn(`${colors.yellow}[OAUTH2]${colors.reset} ⚠️ 未找到 client_secret.json，Google Drive 相關功能將停用。`);
   // The TRPG reader does not require Google credentials.
-  if (process.env.TRPG_PUBLIC_BASE_URL || adminEnabled) app.listen(port);
+  if (process.env.TRPG_PUBLIC_BASE_URL || adminEnabled) server = app.listen(port);
 }

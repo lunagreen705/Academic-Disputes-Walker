@@ -75,3 +75,24 @@ test('failure writing the receipt never resends an acknowledged DM in the same p
     assert.deepEqual(saved, []);
     assert.equal(calls, 1);
 });
+
+test('a failed checkpoint waits for sibling sends and flush only repairs receipts', async () => {
+    let full = true, saved, release, settled = false;
+    const sent = [];
+    const store = createReminders([reminder, { ...reminder, id: 'second' }], data => {
+        if (full) throw Error('disk full');
+        saved = data;
+    }, async task => {
+        sent.push(task.id);
+        if (task.id === 'second') await new Promise(resolve => { release = resolve; });
+    }, () => start);
+    const pending = assert.rejects(store.tick(), /disk full/).then(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    release();
+    await pending;
+    full = false;
+    await store.flush();
+    assert.deepEqual(saved, []);
+    assert.deepEqual(sent, ['t', 'second']);
+});

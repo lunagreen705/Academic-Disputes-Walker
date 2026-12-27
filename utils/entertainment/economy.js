@@ -1,8 +1,7 @@
 'use strict';
 
-const { InventoryError, MAX_ITEMS } = require('./inventoryManager');
+const { InventoryError, MAX_ITEMS, card, collection, values } = require('./catalog');
 const decks = new Map([['異常物品', 'item'], ['隨機稱號', 'title']]);
-const values = { N: 1, R: 2, SR: 4, SSR: 8 };
 const enabled = () => process.env.BASE_ECONOMY === '1';
 
 function price() {
@@ -11,26 +10,10 @@ function price() {
     return Number(raw);
 }
 
-function card({ type, name, rarity }) {
-    return { type, name, rarity: Object.hasOwn(values, rarity) ? rarity : 'N' };
-}
-
-function collection(profile) {
-    const all = [...(profile.catalog || []), ...(profile.inventory || []).map(card)];
-    const entries = [...new Map(all.map(x => [JSON.stringify(card(x)), card(x)])).values()];
-    const achievements = [
-        ['初次收容', entries.length > 0],
-        ['雙重身分', entries.some(x => x.type === 'title') && entries.some(x => x.type === 'item')],
-        ['檔案管理員', entries.length >= 10],
-        ['特級觀測', entries.some(x => x.rarity === 'SSR')],
-        ['物盡其用', profile.recycled > 0]
-    ];
-    return { entries, achievements, scrap: profile.scrap || 0 };
-}
-
-function createEconomy(getProfiles, legacy) {
+function createEconomy(getProfiles, legacy, ensureReady) {
     // Seed each balance exactly once. An existing zero is a real balance.
     async function profile(userId) {
+        if (ensureReady) await ensureReady();
         if (!/^\d{17,20}$/.test(userId)) throw new InventoryError('玩家編號不合法。');
         const profiles = getProfiles();
         let row = await profiles.findOne({ _id: userId });
@@ -51,14 +34,20 @@ function createEconomy(getProfiles, legacy) {
         return row;
     }
 
-    async function greet(userId, day, first) {
+    async function greet(userId, day, first, reservation) {
         await profile(userId);
         const filter = first ? { $or: [{ lastGreetDate: { $lt: day } },
             { lastGreetDate: day, greetCountToday: 0 }, { lastGreetDate: { $exists: false } }] }
             : { lastGreetDate: day, greetCountToday: { $gt: 0 } };
-        const row = await getProfiles().findOneAndUpdate({ _id: userId, ...filter },
-            first ? { $set: { lastGreetDate: day, greetCountToday: 1 }, $inc: { affection: 1 } }
-                : { $inc: { greetCountToday: 1 } }, { returnDocument: 'after', projection: { affection: 1 } });
+        const update = first ? { $set: { lastGreetDate: day, greetCountToday: 1 }, $inc: { affection: 1 } }
+            : { $inc: { greetCountToday: 1 } };
+        // Credit and recovery record share the same conditional document update.
+        if (first && reservation && typeof reservation === 'object') {
+            if (reservation.day !== day || reservation.userId !== userId) throw Error('簽到資料不符');
+            update.$push = { pendingMorning: reservation };
+        }
+        const row = await getProfiles().findOneAndUpdate({ _id: userId, ...filter }, update,
+            { returnDocument: 'after', projection: { affection: 1 } });
         return row ? { newAffection: row.affection } : false;
     }
 
@@ -105,6 +94,7 @@ function createEconomy(getProfiles, legacy) {
 }
 
 const economy = createEconomy(() => require('../db/mongodb').getBaseStorage().profiles,
-    id => require('./affectionManager').legacyProfile(id));
+    id => require('./legacyBalances').ledger().legacyProfile(id),
+    process.env.BOT_STATE_STORAGE === 'mongo' ? () => require('../db/mongodb').ensureRuntime() : null);
 
 module.exports = { ...economy, createEconomy, card, collection, decks, enabled, price, values };

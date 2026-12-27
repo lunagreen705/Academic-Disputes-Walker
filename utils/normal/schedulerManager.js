@@ -18,7 +18,7 @@ const GH_AUTOTASKS_PATH = 'data/normal/task/autotasks.json';
 
 const PERSONALTASKS_FILE_LOCAL = path.join(__dirname, '../../data/normal/task/personaltasks.json');
 const state = require('../runtimeState');
-const { createReminders } = require('./reminders');
+const { createReminders, settleWrites } = require('./reminders');
 
 let autoTasksConfig = [];
 let reminders;
@@ -65,7 +65,7 @@ async function postAffectionLeaderboard(client, channelId, limit = 10) {
         const leaderboard = await affectionManager.getAffectionLeaderboard(limit);
         if (leaderboard.length === 0) return;
 
-        const sortedUsers = leaderboard.sort((a, b) => b.affection - a.affection).slice(0, limit);
+        const sortedUsers = leaderboard;
         const embed = new EmbedBuilder().setTitle('💖 好感度排行榜 💖').setColor('#FF69B4').setTimestamp();
         
         // 從頻道取得伺服器物件
@@ -163,21 +163,34 @@ function loadPersonal() {
         ? JSON.parse(fs.readFileSync(PERSONALTASKS_FILE_LOCAL, 'utf8')) : [];
 }
 
+async function stopScheduler() {
+    const jobs = activeCronTasks.splice(0);
+    await settleWrites(jobs.map(async job => job.destroy ? job.destroy() : job.stop()));
+}
+
 async function initializeScheduler(client, actions) {
-    activeCronTasks.forEach(job => job.stop());
-    activeCronTasks = [];
+    await stopScheduler();
+    const guard = work => () => client.lifecycle ? client.lifecycle.run(work) : work();
+    if (client.lifecycle?.stopping) return;
     try {
-        const initial = loadPersonal();
-        const save = tasks => state.write('reminders.json', tasks);
-        reminders = createReminders(initial, save, task => actions.sendDirectMessage(task, client));
-        // Persist the migration date once so a missed annual cron cannot slip another year.
-        if (initial.some(t => t.nextAt == null)) save(reminders.list());
-        const tick = () => reminders.tick()
+        const send = task => actions.sendDirectMessage(task, client);
+        if (process.env.BOT_STATE_STORAGE === 'mongo') {
+            const db = require('../db/mongodb');
+            await db.ensureRuntime();
+            reminders = await require('./mongoReminders').openReminders(db.getBaseStorage().runtime, send);
+        } else {
+            const initial = loadPersonal();
+            const save = tasks => state.write('reminders.json', tasks);
+            reminders = createReminders(initial, save, send);
+            if (initial.some(t => t.nextAt == null)) save(reminders.list());
+        }
+        if (client.lifecycle?.stopping) return;
+        const tick = guard(() => reminders.tick()
             .then(() => client.ops?.mark('私人提醒', '正常'))
             .catch(err => {
                 client.ops?.fail('私人提醒', err);
                 console.error('[TASK] 無法更新提醒狀態', err.code || err.name);
-            });
+            }));
         activeCronTasks.push(cron.schedule('*/15 * * * * *', tick));
         void tick();
         client.ops?.mark('私人提醒', '正常');
@@ -189,6 +202,7 @@ async function initializeScheduler(client, actions) {
 
     // Only shared, non-personal schedules are read from GitHub.
     const remote = await fetchFromGitHub(GH_AUTOTASKS_PATH);
+    if (client.lifecycle?.stopping) return;
     try {
         autoTasksConfig = remote.content ? JSON.parse(remote.content) : null;
     } catch { autoTasksConfig = null; }
@@ -204,7 +218,7 @@ async function initializeScheduler(client, actions) {
                 if (!channel?.guild || !channel.isTextBased()) throw new Error('無效的推播頻道');
                 await channel.send(payload);
             });
-            const run = () => poll().catch(err => console.error('[RAIN] 無法更新警特報', err.code || err.name));
+            const run = guard(() => poll().catch(err => console.error('[RAIN] 無法更新警特報', err.code || err.name)));
             activeCronTasks.push(cron.schedule('*/5 * * * *', run));
             void run();
         }
@@ -212,14 +226,15 @@ async function initializeScheduler(client, actions) {
     for (const task of autoTasksConfig) {
         if (!task.enabled || !['affectionLeaderboardPush', 'weatherAirQualityPush'].includes(task.action)) continue;
         try {
-            activeCronTasks.push(cron.schedule(task.cronExpression, async () => {
+            activeCronTasks.push(cron.schedule(task.cronExpression, guard(async () => {
                 try { await actions[task.action](task, client); client.ops?.mark(task.action, '正常'); }
                 catch (error) { client.ops?.fail(task.action, error); console.error('[SCHEDULER] 自動任務執行失敗', error.name); }
-            }, { timezone: task.timezone || 'Asia/Taipei' }));
+            }), { timezone: task.timezone || 'Asia/Taipei', noOverlap: true }));
         } catch (error) {
             console.error('[SCHEDULER] 自動排程格式錯誤', error.message);
         }
     }
+    if (!reminders && process.env.BOT_STATE_STORAGE === 'mongo') throw Error('無法初始化個人提醒');
 }
 
 function getTasksByUserId(userId) {
@@ -235,7 +250,14 @@ function getTask(taskId) {
 }
 
 function change(operation) {
-    try { return reminders ? operation() : false; }
+    try {
+        if (!reminders) return false;
+        const result = operation();
+        return result?.catch ? result.catch(error => {
+            console.error('[TASK] 無法儲存提醒', error.code || error.name);
+            return false;
+        }) : result;
+    }
     catch (error) {
         console.error('[TASK] 無法儲存提醒', error.code || error.name);
         return false;
@@ -251,6 +273,7 @@ function deleteTask(client, actions, id, userId) {
 }
 
 module.exports = {
+    stopScheduler, flushReminders: () => reminders?.flush(),
     initializeScheduler, getAllTasks, getTask, getTasksByUserId, addOrUpdateTask, deleteTask,
     postAffectionLeaderboard, postWeatherAndAirQuality
 };

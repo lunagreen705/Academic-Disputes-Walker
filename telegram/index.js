@@ -35,7 +35,7 @@ async function main({ admin, token, uri, port, feed }) {
             maxRetriesOn429: 1,
             fetch(url, init) {
                 const signals = [init.signal, AbortSignal.timeout(35000)];
-                if (url.endsWith('/getUpdates')) signals.push(signal);
+                if (url.endsWith('/getUpdates') || url.endsWith('/getMe')) signals.push(signal);
                 return fetch(url, { ...init, signal: AbortSignal.any(signals) });
             }
         }
@@ -44,11 +44,18 @@ async function main({ admin, token, uri, port, feed }) {
         if (!['/', '/health'].includes(req.url)) return res.writeHead(404).end();
         res.writeHead(health.state === 'ready' ? 200 : 503, {
             'Content-Type': 'application/json', 'Cache-Control': 'no-store'
-        }).end(JSON.stringify({ polling: health.state }));
+        }).end(JSON.stringify({
+            polling: health.state, lastPoll: health.lastPoll, pollMs: health.pollMs,
+            consecutiveFailures: health.consecutiveFailures, lastError: health.lastError,
+            lastErrorAt: health.lastErrorAt, retryAt: health.retryAt
+        }));
     }) : null;
-    const shutdown = () => stop.abort();
-    process.once('SIGTERM', shutdown);
-    process.once('SIGINT', shutdown);
+    const shutdown = () => {
+        health.state = 'stopping';
+        stop.abort();
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
     try {
         if (server) await new Promise((resolve, reject) => {
             server.once('error', reject);
@@ -56,10 +63,13 @@ async function main({ admin, token, uri, port, feed }) {
         });
         await poll({
             bot, signal, health,
-            connect: async () => { await mongo.connect(); await db.command({ ping: 1 }); },
+            connect: async () => {
+                await mongo.connect();
+                if (!signal.aborted) await db.command({ ping: 1 });
+            },
             create: async (username, botId) => {
                 const store = createPublications(db, botId, admin);
-                await store.prepare();
+                await Promise.all([store.prepare(), readers.prepare()]);
                 return createNotices({
                     admin, username, bot, readers, store, feed, report,
                     active: () => !signal.aborted && health.state === 'ready'
@@ -67,10 +77,13 @@ async function main({ admin, token, uri, port, feed }) {
             }
         });
     } finally {
-        server?.close();
-        await mongo.close();
-        process.off('SIGINT', shutdown);
-        process.off('SIGTERM', shutdown);
+        try {
+            const closed = server && new Promise(resolve => server.close(resolve));
+            await Promise.all([closed, mongo.close()]);
+        } finally {
+            process.off('SIGINT', shutdown);
+            process.off('SIGTERM', shutdown);
+        }
     }
 }
 

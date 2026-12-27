@@ -6,11 +6,15 @@ const { Dynamic } = require("musicard");
 const config = require("../../config.js");
 const musicIcons = require('../../UI/icons/musicicons.js');
 const colors = require('../../UI/colors/colors.js');
-const fs = require("fs");
-const path = require("path");
 const axios = require('axios');
 const { getCollections } = require('../db/mongodb.js');
 const guildTrackMessages = new Map();
+
+function forgetMessage(guildId, messageId) {
+    const remaining = guildTrackMessages.get(guildId)?.filter(m => m.messageId !== messageId);
+    if (remaining?.length) guildTrackMessages.set(guildId, remaining);
+    else guildTrackMessages.delete(guildId);
+}
 
 async function sendMessageWithPermissionsCheck(channel, embed, attachment, actionRow1, actionRow2) {
     try {
@@ -49,7 +53,7 @@ function initializePlayer(client) {
         },
         defaultSearchPlatform: "ytmsearch"
     });
-    client.riffy.on("nodeDisconnect", (node, { event, reason }) => {
+    client.riffy.on("nodeDisconnect", (node, { event, reason } = {}) => {
         const detail = String(reason || '').replace(/[\r\n]/g, ' ').slice(0, 140);
         console.warn('[ LAVALINK ]', node.name, '斷線', event, detail, node.reconnectTimeout / 1000, '秒後重試');
     });
@@ -65,25 +69,21 @@ function initializePlayer(client) {
         console.log(`[ LAVALINK ] Node ${node.name} 發生錯誤 ❌ |`, error.message || error);
     });
 
-process.on("unhandledRejection", (err) => {
-  console.error("未處理的 Promise 拒絕:", err);
-});
-    client.riffy.on("trackStart", async (player, track) => {
+    listen(client, client.riffy, "trackStart", async (player, track) => {
         const channel = client.channels.cache.get(player.textChannel);
         if (!channel) {
             console.error(`Error: Text channel ${player.textChannel} not found for guild ${player.guildId}`);
             return;
         }
         const guildId = player.guildId;
-        const trackUri = track.info.uri;
         let requesterDisplay = "Autoplay/Unknown";
-        const requesterUser = requesters.get(trackUri);
+        const requesterUser = requesters.get(track);
         if (requesterUser) {
             requesterDisplay = typeof requesterUser === 'string' ? requesterUser : (requesterUser.tag || requesterUser.username || "User");
         }
 
 
-        await cleanupPreviousTrackMessages(channel, guildId);
+        await cleanupTrackMessages(client, player);
 
         try {
             const musicard = await Dynamic({
@@ -98,10 +98,7 @@ process.on("unhandledRejection", (err) => {
                 authorColor: '#696969',
             });
 
-            const cardPath = path.join(__dirname, 'musicard.png');
-            fs.writeFileSync(cardPath, musicard);
-
-            const attachment = new AttachmentBuilder(cardPath, { name: 'musicard.png' });
+            const attachment = new AttachmentBuilder(musicard, { name: 'musicard.png' });
             const embed = new EmbedBuilder()
             .setAuthor({ 
                 name: '正在播放♫..', 
@@ -130,7 +127,7 @@ process.on("unhandledRejection", (err) => {
                         let title = queuedTrack.info.title;
                         if (title.length > 40) title = title.substring(0, 37) + "..."; 
                         
-                        const queuedRequesterUser = requesters.get(queuedTrack.info.uri);
+                        const queuedRequesterUser = requesters.get(queuedTrack);
                         let requesterInfo = "";
                         if (queuedRequesterUser) {
                             requesterInfo = ` (by ${typeof queuedRequesterUser === 'string' ? queuedRequesterUser : (queuedRequesterUser.tag || queuedRequesterUser.username || 'User')})`;
@@ -163,10 +160,9 @@ process.on("unhandledRejection", (err) => {
                 guildTrackMessages.get(guildId).push({
                     messageId: message.id,
                     channelId: channel.id,
-                    type: 'track'
+                    type: 'track',
+                    collector: setupCollector(client, player, channel, message)
                 });
-
-                const collector = setupCollector(client, player, channel, message);
             }
 
         } catch (error) {
@@ -181,11 +177,11 @@ process.on("unhandledRejection", (err) => {
     client.riffy.on("trackEnd", async (player) => {
     });
 
-    client.riffy.on("playerDisconnect", async (player) => {
+    listen(client, client.riffy, "playerDisconnect", async (player) => {
         await cleanupTrackMessages(client, player, ['track', 'lyrics']); 
     });
 
-   client.riffy.on("queueEnd", async (player) => {
+    listen(client, client.riffy, "queueEnd", async (player) => {
     const channel = client.channels.cache.get(player.textChannel);
     const guildId = player.guildId;
 
@@ -224,13 +220,17 @@ process.on("unhandledRejection", (err) => {
 });
 }
 
-async function cleanupPreviousTrackMessages(channel, guildId) {
+async function cleanupTrackMessages(client, player, types = ['track']) {
+    const guildId = player.guildId;
     const messages = guildTrackMessages.get(guildId) || [];
-    const messagesToDelete = messages.filter(m => m.type === 'track'); // 只選取 'track' 類型
+    const messagesToDelete = messages.filter(m => types.includes(m.type));
 
     for (const messageInfo of messagesToDelete) {
+        forgetMessage(guildId, messageInfo.messageId);
+        clearInterval(messageInfo.intervalId);
+        messageInfo.collector?.stop('cleanup');
         try {
-            const fetchChannel = channel.client.channels.cache.get(messageInfo.channelId);
+            const fetchChannel = client.channels.cache.get(messageInfo.channelId);
             if (fetchChannel) {
                 const message = await fetchChannel.messages.fetch(messageInfo.messageId).catch(() => null);
                 if (message) {
@@ -240,40 +240,6 @@ async function cleanupPreviousTrackMessages(channel, guildId) {
         } catch (error) {
             console.error("Error cleaning up previous track message:", error);
         }
-    }
-    // 從 guildTrackMessages 中移除已刪除的 'track' 訊息，保留其他類型
-    const remainingMessages = messages.filter(m => m.type !== 'track');
-    if (remainingMessages.length > 0) {
-        guildTrackMessages.set(guildId, remainingMessages);
-    } else {
-        guildTrackMessages.delete(guildId);
-    }
-}
-
-async function cleanupTrackMessages(client, player, typesToDelete = ['track']) { // typesToDelete 預設只刪除 'track'
-    const guildId = player.guildId;
-    const messages = guildTrackMessages.get(guildId) || [];
-    const messagesOfTypeToDelete = messages.filter(m => typesToDelete.includes(m.type));
-
-    for (const messageInfo of messagesOfTypeToDelete) {
-        try {
-            const channel = client.channels.cache.get(messageInfo.channelId);
-            if (channel) {
-                const message = await channel.messages.fetch(messageInfo.messageId).catch(() => null);
-                if (message) {
-                    await message.delete().catch(() => {});
-                }
-            }
-        } catch (error) {
-            console.error("Error cleaning up track message:", error);
-        }
-    }
-
-    const remainingMessages = messages.filter(m => !typesToDelete.includes(m.type));
-    if (remainingMessages.length > 0) {
-        guildTrackMessages.set(guildId, remainingMessages);
-    } else {
-        guildTrackMessages.delete(guildId);
     }
 }
 
@@ -299,7 +265,7 @@ function setupCollector(client, player, channel, message) {
 
     const collector = message.createMessageComponentCollector({ filter, time: player.current?.info.length || 600000 }); // 以歌曲長度或10分鐘為超時
 
-    collector.on('collect', async i => {
+    listen(client, collector, 'collect', async i => {
         await i.deferUpdate();
 
         const member = i.member;
@@ -318,10 +284,11 @@ function setupCollector(client, player, channel, message) {
             return;
         }
         // 傳遞 client 和原始 "Now Playing" message 給 handleInteraction
-        handleInteraction(i, player, channel, client, message); 
+        await handleInteraction(i, player, channel, client, message);
     });
 
     collector.on('end', (collected, reason) => {
+        if (reason === 'cleanup') return;
         console.log(`Collector ended for message ${message.id}. Reason: ${reason}. Disabling components.`);
         if (message.editable) {
             const disabledActionRow1 = createActionRow1(true);
@@ -349,7 +316,7 @@ async function handleInteraction(i, player, channel, client, originalMessage) {
 
             let description = "";
             if (currentTrack) {
-                const requesterUserCurrent = requesters.get(currentTrack.info.uri);
+                const requesterUserCurrent = requesters.get(currentTrack);
                 let requesterDisplayCurrent = "Autoplay/Unknown";
                 if (requesterUserCurrent) {
                      requesterDisplayCurrent = typeof requesterUserCurrent === 'string' ? requesterUserCurrent : (requesterUserCurrent.tag || requesterUserCurrent.username || "User");
@@ -369,7 +336,7 @@ async function handleInteraction(i, player, channel, client, originalMessage) {
                         let title = track.info.title;
                         if (title.length > 45) title = title.substring(0, 42) + "...";
                         
-                        const requesterUserNext = requesters.get(track.info.uri);
+                        const requesterUserNext = requesters.get(track);
                         let requesterDisplayNext = "Autoplay/Unknown";
                         if (requesterUserNext) {
                             requesterDisplayNext = typeof requesterUserNext === 'string' ? requesterUserNext : (requesterUserNext.tag || requesterUserNext.username || "User");
@@ -405,7 +372,7 @@ async function handleInteraction(i, player, channel, client, originalMessage) {
         //     disableLoop(player, channel);
         //     break;
         case 'showLyrics':
-            showLyrics(channel, player, client); // 傳遞 client
+            await showLyrics(channel, player, client); // 傳遞 client
             break;
         case 'clearQueue':
             if (player.queue.length > 0) {
@@ -647,8 +614,7 @@ async function showLyrics(channel, player, client) {
             if (message && !message.deleted) {
                 await message.delete().catch(() => {});
             }
-            const currentMessages = guildTrackMessages.get(guildId) || [];
-            guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+            forgetMessage(guildId, message.id);
             return;
         }
 
@@ -667,23 +633,21 @@ async function showLyrics(channel, player, client) {
                  if (err.code !== 10008) console.error("Error editing lyrics message:", err);
                  else { 
                     clearInterval(lyricsMessageInfo.intervalId);
-                    const currentMessages = guildTrackMessages.get(guildId) || [];
-                    guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+                    forgetMessage(guildId, message.id);
                  }
              });
         } else { // message might have been deleted externally
             clearInterval(lyricsMessageInfo.intervalId);
-            const currentMessages = guildTrackMessages.get(guildId) || [];
-            guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+            forgetMessage(guildId, message.id);
         }
     };
 
     lyricsMessageInfo.intervalId = setInterval(updateLyrics, 3000); 
     updateLyrics(); 
 
-    const collector = message.createMessageComponentCollector({ time: track.length > 0 ? track.length + 60000 : 600000 });
+    const collector = lyricsMessageInfo.collector = message.createMessageComponentCollector({ time: track.length > 0 ? track.length + 60000 : 600000 });
 
-    collector.on('collect', async i => {
+    listen(client, collector, 'collect', async i => {
         await i.deferUpdate();
         
         const member = i.member;
@@ -717,18 +681,17 @@ async function showLyrics(channel, player, client) {
         }
         // 如果是按鈕操作導致訊息被刪除或 collector 停止，從 guildTrackMessages 移除
         if ((i.customId === "stopLyrics" || i.customId === "deleteLyrics") || (message && message.deleted)){
-            const currentMessages = guildTrackMessages.get(guildId) || [];
-            guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+            forgetMessage(guildId, message.id);
         }
     });
 
-    collector.on('end', () => {
+    collector.on('end', (_, reason) => {
         clearInterval(lyricsMessageInfo.intervalId);
+        if (reason === 'cleanup') return;
         if (message && !message.deleted) {
             message.delete().catch(() => {}); 
         }
-        const currentMessages = guildTrackMessages.get(guildId) || [];
-        guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+        forgetMessage(guildId, message.id);
     });
 }
 
@@ -755,4 +718,22 @@ function createActionRow2(disabled) {
         );
 }
 
-module.exports = { initializePlayer };
+function listen(client, emitter, name, handler) {
+    emitter.on(name, (...args) => {
+        if (!client.lifecycle) return handler(...args);
+        return client.lifecycle.run(() => handler(...args)).catch(error => client.ops.fail('Lavalink', error));
+    });
+}
+
+async function closePlayer(client) {
+    for (const messages of guildTrackMessages.values()) {
+        for (const info of messages) {
+            clearInterval(info.intervalId);
+            info.collector?.stop('cleanup');
+        }
+    }
+    guildTrackMessages.clear();
+    await client.riffy?.shutdown?.();
+}
+
+module.exports = { initializePlayer, closePlayer };

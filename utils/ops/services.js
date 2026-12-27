@@ -18,9 +18,11 @@ function install(client) {
         if (client.riffy.leastUsedNodes.length) ops.mark('Lavalink', '正常');
         else ops.fail('Lavalink', { code: 'EOFFLINE' });
     };
-    ops.mark('Lavalink', '連線中');
-    client.riffy.on('nodeConnect', music);
-    client.riffy.on('nodeDisconnect', music);
+    if (client.riffy) {
+        ops.mark('Lavalink', '連線中');
+        client.riffy.on('nodeConnect', music);
+        client.riffy.on('nodeDisconnect', music);
+    } else ops.fail('Lavalink', { code: 'EOFFLINE' });
     client.on('error', e => ops.fail('Discord API', e));
     client.on('shardResume', () => ops.mark('Discord API', '正常'));
     ops.mark('Gemini', process.env.GEMINI_API_KEY ? '尚未呼叫' : '未設定');
@@ -34,6 +36,7 @@ function start(client) {
         void ops.watch('MongoDB', async () => {
             if (!initialized) {
                 await db.connectToDatabase();
+                if (client.lifecycle?.stopping) return;
                 const collections = db.getCollections();
                 log.initialize(collections, { discord: client });
                 initialized = true;
@@ -54,7 +57,7 @@ function start(client) {
     if (process.env.BACKUP_DIR && process.env.BACKUP_KEY_HEX) {
         const { backup } = require('./backup');
         let active = false;
-        require('node-cron').schedule('0 3 * * *', async () => {
+        client.backupJob = require('node-cron').schedule('0 3 * * *', () => client.lifecycle.run(async () => {
             if (active) return;
             active = true;
             try {
@@ -62,7 +65,7 @@ function start(client) {
                 ops.mark('備份', '正常');
             } catch (error) { ops.fail('備份', error); }
             finally { active = false; }
-        }, { timezone: 'Asia/Taipei' });
+        }), { timezone: 'Asia/Taipei' });
         ops.mark('備份', '待執行');
     } else ops.mark('備份', '未設定');
 }

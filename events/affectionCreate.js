@@ -34,15 +34,16 @@ module.exports = {
     client.ops?.mark('簽到', '正常');
     // 🌅 第一次問候處理邏輯
     if (greetCount === 0) {
-      let taskCompletion;
+      let taskCompletion, reservation;
       try {
-        taskCompletion = morning.reserve(userId, message.id, day);
+        reservation = morning.reserve(userId, message.id, day);
+        taskCompletion = reservation.score ?? reservation;
       } catch (error) {
         console.error('[ MORNING ] 無法保存待發紀錄', error.message);
         await message.reply('未能保存獎勵，尚未計入簽到。請稍後再說「早上好基地」。');
         return;
       }
-      const result = await affectionManager.addAffection(userId, 1, day);
+      const result = await affectionManager.addAffection(userId, 1, day, reservation);
 
       // 若今天已經問候過，回傳 false（理論上不會觸發，保險用）
       if (result === false) {

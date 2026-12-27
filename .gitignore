@@ -8,6 +8,7 @@ npm-debug.log*
 # Local morning reward retries contain Discord IDs.
 morning-pending.json
 morning-pending.json.tmp
+user_affection.json.tmp
 
 # Local reminders, daily events and weather delivery status
 /data/runtime/

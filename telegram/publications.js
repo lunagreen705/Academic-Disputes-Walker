@@ -13,6 +13,7 @@ function createPublications(db, botId, admin) {
         async prepare() {
             await books.createIndex({ scope: 1, updated: -1, _id: 1 });
             await jobs.createIndex({ scope: 1, state: 1, due: 1 });
+            await jobs.createIndex({ scope: 1, state: 1, leaseUntil: 1 }, { partialFilterExpression: { state: 'sending' } });
             await jobs.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
         },
         async saveWork(book, now, onlyNew = false) {
@@ -32,6 +33,17 @@ function createPublications(db, botId, admin) {
         scheduled: page => jobs.find({ scope, state: 'queued' }).sort({ due: 1, _id: 1 }).skip(page * 5).limit(6).toArray(),
         async cancel(key) {
             return (await jobs.deleteOne({ _id: id(key), state: 'queued' })).deletedCount === 1;
+        },
+        async publicationDue() {
+            const [queued, leased] = await Promise.all([
+                jobs.findOne({ scope, state: 'queued' }, { sort: { due: 1 }, projection: { due: 1 } }),
+                jobs.findOne({ scope, state: 'sending' }, { sort: { leaseUntil: 1 }, projection: { leaseUntil: 1 } })
+            ]);
+            return Math.min(queued?.due ?? Infinity, leased?.leaseUntil ?? Infinity);
+        },
+        async pixivDue() {
+            const row = await watch.findOne({ _id: scope }, { projection: { nextCheck: 1 } });
+            return row?.nextCheck ?? Infinity;
         },
         async claim(now) {
             return jobs.findOneAndUpdate({
