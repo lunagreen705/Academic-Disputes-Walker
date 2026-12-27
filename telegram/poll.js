@@ -22,13 +22,17 @@ async function poll({
             try {
                 if (!service) {
                     await connect();
+                    if (signal.aborted) break;
                     const me = await bot.getMe();
+                    if (signal.aborted) break;
                     if (!me.is_bot || !/^[a-z0-9_]{5,32}$/i.test(me.username || '')) throw Error('Missing bot identity');
                     service = await create(me.username, me.id);
+                    if (signal.aborted) break;
                     output.log('[作品通知] 已連接 Telegram');
                 }
                 const pollStart = now();
                 const updates = await bot.getUpdates({ timeout: 20, offset, allowed_updates: ['message', 'callback_query'] });
+                if (signal.aborted) break;
                 health.state = 'ready';
                 health.lastPoll = now();
                 health.pollMs = Math.max(0, health.lastPoll - pollStart);

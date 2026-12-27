@@ -71,3 +71,50 @@ test('poll telemetry keeps the last safe code across recovery without retaining 
     assert.ok(r.health.lastPoll >= r.health.lastErrorAt + 75000);
     assert.doesNotMatch(JSON.stringify(r.health), /private text/);
 });
+
+test('shutdown during startup or long polling never starts another request or dispatch', async () => {
+    for (const stage of ['connect', 'identity', 'create', 'poll']) {
+        const stop = new AbortController(), health = {}, steps = [];
+        function enter(key) {
+            steps.push(key);
+            if (stage === key) stop.abort();
+        }
+        await poll({
+            signal: stop.signal, health, output: { log() {} },
+            connect: async () => enter('connect'),
+            bot: {
+                async getMe() { enter('identity'); return { is_bot: true, username: 'ExampleBot' }; },
+                async getUpdates() { enter('poll'); return [{ update_id: 7 }]; }
+            },
+            create: async () => {
+                enter('create');
+                return { handle: () => enter('handled'), drain: () => enter('drain') };
+            }
+        });
+        const order = ['connect', 'identity', 'create', 'poll'];
+        const expected = order.slice(0, order.indexOf(stage) + 1);
+        if (expected.includes('create')) expected.push('drain');
+        assert.deepEqual(steps, expected);
+        assert.equal(health.state, 'stopping');
+    }
+});
+
+test('an accepted reader update finishes before drain and later updates stay unacknowledged', async () => {
+    const stop = new AbortController(), steps = [];
+    await poll({
+        signal: stop.signal, health: {}, output: { log() {} }, connect: async () => {},
+        bot: {
+            async getMe() { return { is_bot: true, username: 'ExampleBot' }; },
+            async getUpdates() { return [{ update_id: 7 }, { update_id: 8 }]; }
+        },
+        create: async () => ({
+            async handle(row) {
+                stop.abort();
+                await new Promise(resolve => setImmediate(resolve));
+                steps.push(row.update_id);
+            },
+            drain: () => steps.push('drain')
+        })
+    });
+    assert.deepEqual(steps, [7, 'drain']);
+});
