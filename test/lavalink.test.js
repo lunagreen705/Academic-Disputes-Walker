@@ -246,3 +246,18 @@ test('real Riffy sockets hand over to a loopback v4 server after a transport los
     assert.notEqual(player.node, source);
     assert.equal(requests.filter(r => r.body?.voice).length, 1);
 });
+
+test('a rejected handshake cools only the affected node and ready clears the penalty', async t => {
+    const [riffy, a, b] = offline(t);
+    ready(b);
+    a.error(new Error('Unexpected server response: 403'));
+    await a.close(1006);
+    assert.equal(a.reconnectTimeout, 900000);
+    assert.deepEqual(riffy.leastUsedNodes, [b]);
+    ready(a);
+    a.readySince -= 61000;
+    await a.close(1006);
+    assert.equal(a.reconnectTimeout, 5000);
+    riffy.drop(b, 401);
+    assert.equal(b.reconnectTimeout, 900000);
+});

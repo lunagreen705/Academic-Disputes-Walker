@@ -61,3 +61,13 @@ test('only a competing startup poller gets a one-time grace period', async () =>
         assert.equal(t.waits.length, actions.length - 1);
     }
 });
+
+test('poll telemetry keeps the last safe code across recovery without retaining the error body', async () => {
+    const r = runner([error(429, 'private text', 75), [27]]);
+    await r.run();
+    assert.equal(r.health.lastError, '429');
+    assert.equal(r.health.consecutiveFailures, 0);
+    assert.equal(r.health.retryAt, null);
+    assert.ok(r.health.lastPoll >= r.health.lastErrorAt + 75000);
+    assert.doesNotMatch(JSON.stringify(r.health), /private text/);
+});

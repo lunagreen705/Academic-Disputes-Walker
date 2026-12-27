@@ -44,7 +44,11 @@ async function main({ admin, token, uri, port, feed }) {
         if (!['/', '/health'].includes(req.url)) return res.writeHead(404).end();
         res.writeHead(health.state === 'ready' ? 200 : 503, {
             'Content-Type': 'application/json', 'Cache-Control': 'no-store'
-        }).end(JSON.stringify({ polling: health.state }));
+        }).end(JSON.stringify({
+            polling: health.state, lastPoll: health.lastPoll, pollMs: health.pollMs,
+            consecutiveFailures: health.consecutiveFailures, lastError: health.lastError,
+            lastErrorAt: health.lastErrorAt, retryAt: health.retryAt
+        }));
     }) : null;
     const shutdown = () => stop.abort();
     process.once('SIGTERM', shutdown);

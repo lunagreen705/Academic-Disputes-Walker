@@ -49,7 +49,7 @@ function initializePlayer(client) {
         },
         defaultSearchPlatform: "ytmsearch"
     });
-    client.riffy.on("nodeDisconnect", (node, { event, reason }) => {
+    client.riffy.on("nodeDisconnect", (node, { event, reason } = {}) => {
         const detail = String(reason || '').replace(/[\r\n]/g, ' ').slice(0, 140);
         console.warn('[ LAVALINK ]', node.name, '斷線', event, detail, node.reconnectTimeout / 1000, '秒後重試');
     });

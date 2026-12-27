@@ -4,6 +4,7 @@ const { Riffy, Rest } = require('riffy');
 
 const OFFLINE = '🎧 音樂節點正在重連，請稍後再試。';
 const MAX_RETRY_MS = 120_000;
+const AUTH_RETRY_MS = 15 * 60_000;
 
 // Riffy 1.0.12 makes some PATCH/DELETE calls without awaiting them. Bound the
 // actual HTTP request, including the response body, and never log voice tokens.
@@ -72,7 +73,13 @@ class MusicRiffy extends Riffy {
             clearTimeout(node.handshakeTimer);
             this.readyNodes.delete(node);
         });
+        this.on('nodeError', (node, error) => {
+            // ws exposes rejected handshakes as an Error, not a close code.
+            if (/^Unexpected server response: (401|403)$/.test(error?.message)
+                || [401, 403].includes(error?.status)) node.denied = true;
+        });
         this.on('nodeConnect', node => {
+            node.denied = false;
             clearTimeout(node.handshakeTimer);
             node.lastStats = node.readySince = Date.now();
             this.readyNodes.add(node);
@@ -85,7 +92,9 @@ class MusicRiffy extends Riffy {
             if (node.readySince && Date.now() - node.readySince >= 60_000) node.failures = 0;
             node.readySince = null;
             node.failures = (node.failures || 0) + 1;
-            node.reconnectTimeout = Math.min(MAX_RETRY_MS, 5000 * 2 ** Math.min(5, node.failures - 1));
+            node.reconnectTimeout = node.denied ? AUTH_RETRY_MS
+                : Math.min(MAX_RETRY_MS, 5000 * 2 ** Math.min(5, node.failures - 1));
+            node.denied = false;
             node.sessionId = null;
             node.rest.setSessionId(null);
             for (const player of this.players.values()) {
@@ -127,6 +136,7 @@ class MusicRiffy extends Riffy {
 
     drop(node, reason) {
         if (!node.ws || node.ws.readyState >= 2) return;
+        if ([401, 403].includes(reason)) node.denied = true;
         this.readyNodes.delete(node);
         console.warn('[ LAVALINK ]', node.name, reason);
         node.ws.terminate(); // close -> Riffy reconnect, including a stalled handshake
