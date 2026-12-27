@@ -24,6 +24,12 @@ flowchart TD
 
 [clientReady.js](../events/clientReady.js) 負責全域指令更新和活動狀態。`bot.js` 另有一次性就緒處理，透過 [services.js](../utils/ops/services.js) 啟動監測。資料庫、音樂節點及外部 API 各自有就緒時間。HTTP 埠能連線時，Discord 仍可能在登入中。
 
+## 模組邊界與關機
+
+[共用收藏規則](../utils/entertainment/catalog.js) 集中卡片轉換、稀有度回收值、容量上限和錯誤類別，不連線也不讀檔。背包轉手與抽取直接取用這些規則。[舊餘額讀取器](../utils/entertainment/legacyBalances.js) 讓好感度及抽取共用同一份資料，保留零餘額。資料格式不正確時拒絕使用，MongoDB 專用模式跳過舊帳本。
+
+新增會寫入資料的背景工作時，讓回呼透過 `client.lifecycle.run(work)` 回傳完整的 Promise。一般 Discord 事件已由載入器包裝，處理器內仍須等待資料寫入完成。將停止計時器、排空寫入佇列、釋放連線分別接到 [bot.js](../bot.js) 的 `stop`、`flush`、`close`。前兩組各自在組內並行，最後一組依序執行。收尾時避免再次發訊息或發獎。故障處理見[停機與復原](RUNTIME.md#停機與復原)。
+
 ## 從玩家操作追到資料
 
 | 操作 | 入口與後續處理 | 修改時保留的行為 |
@@ -43,7 +49,7 @@ flowchart TD
 
 1. 在 `commands/` 對應分類放入 CommonJS 模組。提供唯一的 `name`、`description`、`options`、`run(client, interaction, lang)`。載入器以名稱為鍵，重名會覆蓋舊指令。視需要加入 `autocomplete`、`handleButton`。耗時查詢先延後回覆，完成後編輯同一則訊息。
 2. 在 `events/` 可匯出函式，以檔名決定事件，或匯出 `name` 與 `execute`。後者可讓多個模組各自監聽訊息。處理文字訊息先排除 Bot、確認觸發條件。
-3. 規則與儲存放進 `utils/`。像 `createEconomy(getProfiles, legacy)` 一樣保留可替換的儲存入口，測試可控制時鐘、抽值或模擬斷線。好感度操作請使用 `await`，讓 JSON 與 MongoDB 模式都能工作。
+3. 規則與儲存放進 `utils/`。像 `createEconomy(getProfiles, legacy, ensureReady)` 一樣保留可替換的儲存入口，測試可控制時鐘、抽值或模擬斷線。好感度操作請使用 `await`，讓 JSON 與 MongoDB 模式都能工作。
 4. 作品通知相關程式與測試放在 `telegram/`。所有操作確認私訊和發送者。廣播必須由作者預覽並確認，無法判斷送達狀態時不自動重送。
 5. 新增服務時，只有可安全重做的檢查才註冊 `ops.watch`。寄送通知、扣點和轉移物品需各自處理重複請求。同步檢視 `/系統狀態` 可重試清單、備份清單、權限與測試。
 6. 新增持久欄位或集合時，列出舊資料的預設行為，補上舊版資料、併發和隔離還原測試，再更新資料手冊。既有資產 ID、交易狀態和已結算紀錄須跨版本保留。
