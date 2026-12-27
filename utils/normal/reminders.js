@@ -111,7 +111,10 @@ function createReminders(initial, write, send, now = Date.now) {
 
     async function tick() {
         if (dirty) commit(tasks);
-        const due = tasks.filter(t => t.enabled && !busy.has(key(t)));
+        const time = now();
+        const due = tasks.filter(t => t.enabled && !busy.has(key(t)) &&
+            ((t.retryAt ?? t.nextAt) <= time || (t.end_date && Date.parse(t.end_date) < time) ||
+                (t.occurrence_count && t.executedCount >= t.occurrence_count)));
         // Each reminder can be in flight at most once. Re-read the current list
         // before replacing a row so concurrent completions preserve other edits.
         await Promise.all(due.map(deliver));

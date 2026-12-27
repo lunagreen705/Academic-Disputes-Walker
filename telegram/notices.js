@@ -1,5 +1,6 @@
 'use strict';
 const { setTimeout: sleep } = require('node:timers/promises');
+const { createClock } = require('./clock');
 const { isReader } = require('./readers');
 const { button, keyboard, catalog, jobList, work } = require('./content');
 const { createBroadcast, stop } = require('./broadcast');
@@ -20,9 +21,13 @@ function createNotices({
     bot, readers, store, admin, username, feed, request, active = () => true,
     now = Date.now, wait = sleep, report = () => {}
 }) {
-    let clock, scanning, closed = false;
+    let scanning, closed = false;
     const online = () => !closed && active();
-    const broadcast = createBroadcast({ bot, readers, admin, store, now, wait, report, active: online });
+    const jobs = createClock({ online, now, report, deadline: () => store.publicationDue(),
+        work: () => broadcast.tick() });
+    const pixivClock = createClock({ online, now, report, deadline: () => store.pixivDue(), work: scan });
+    const broadcast = createBroadcast({ bot, readers, admin, store, now, wait, report,
+        active: online, reschedule: jobs.changed });
     const feedback = createFeedback({ bot, admin, now, report });
     const tell = (id, text, rows = []) => bot.sendMessage(id, text, rows.length ? keyboard(rows) : {});
     const show = (id, { text, rows }, messageId) => messageId
@@ -68,6 +73,7 @@ function createNotices({
         if (!arg) return page(admin, 'pixiv', 0);
         if (arg === 'off') {
             await store.disable();
+            pixivClock.changed();
             return tell(admin, '已停止追蹤並清空待處理清單，作品目錄不受影響。');
         }
         const source = arg === 'feed' && feed ? 'feed' : authorId(arg);
@@ -76,8 +82,9 @@ function createNotices({
         if (current?.source === source) return page(admin, 'pixiv', 0);
         if (current) return tell(admin, '目前已有追蹤來源。更換前請先處理待辦作品，再用 /pixiv off 清空追蹤。');
         await store.configure(source);
+        pixivClock.changed();
         await tell(admin, '已開始追蹤。首次檢查只記錄既有作品，之後每 15 分鐘檢查一次。');
-        scan();
+        void pixivClock.tick();
     }
 
     async function callback(query) {
@@ -108,6 +115,7 @@ function createNotices({
         const cancel = /^unschedule:([a-f0-9]{24})$/.exec(data);
         if (cancel) {
             const removed = await store.cancel(cancel[1]);
+            jobs.changed();
             await ack(removed ? '已取消排程。' : '排程已取消或已開始發送。').catch(report);
             return page(admin, 'jobs', 0, removed ? message.message_id : undefined);
         }
@@ -173,20 +181,22 @@ function createNotices({
     }
 
     function tick() {
-        return Promise.all([broadcast.tick(), scan()]);
+        return Promise.all([jobs.tick(), pixivClock.tick()]);
     }
     function ready() {
-        if (clock) return;
-        clock = setInterval(tick, 15000);
-        clock.unref();
-        tick();
+        if (closed) return;
+        jobs.start();
+        pixivClock.start();
+    }
+    function suspend() {
+        jobs.stop();
+        pixivClock.stop();
     }
     async function drain() {
         closed = true;
-        clearInterval(clock);
-        await Promise.all([broadcast.drain(), scanning]);
+        await Promise.all([jobs.stop(), pixivClock.stop(), broadcast.drain(), scanning]);
     }
-    return { handle, ready, tick, drain };
+    return { handle, ready, tick, suspend, drain };
 }
 
 module.exports = { createNotices };

@@ -9,7 +9,7 @@ const example = '請用一則訊息送出。圖片公告可把指令寫在單張
 const scheduleHelp = '請指定未來的台灣時間，使用 24 小時制。\n/schedule YYYY-MM-DD HH:mm 更新內容\n閱讀網址（選填）';
 const result = (sent, skipped, failed) => `發送結束\n成功 ${sent}　已退訂 ${skipped}　未確認 ${failed}`;
 
-function createBroadcast({ bot, admin, readers, store, now, report, wait, active }) {
+function createBroadcast({ bot, admin, readers, store, now, report, wait, active, reschedule = () => {} }) {
     let draft, sending;
     const tell = text => bot.sendMessage(admin, text);
     const send = (id, entry, text, rows) => entry.photo
@@ -87,6 +87,7 @@ function createBroadcast({ bot, admin, readers, store, now, report, wait, active
                     report(error);
                     return edit(current, '無法確認是否已排程，請先用 /scheduled 核對。');
                 }
+                finally { reschedule(); }
                 return edit(current, `已排程 · 台灣時間 ${taipei(current.due)}\n用 /scheduled 查看或取消。`);
             }
             if (current.candidate && !await store.dismiss(current.candidate)) {

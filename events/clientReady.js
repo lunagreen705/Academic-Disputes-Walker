@@ -1,55 +1,70 @@
-const config = require("../config.js");
-const { ActivityType } = require("discord.js");
-const colors = require("../UI/colors/colors.js");
+'use strict';
+const config = require('../config.js');
+const { ActivityType, Routes } = require('discord.js');
+const colors = require('../UI/colors/colors.js');
 
-module.exports = async (client) => {
-    const { REST } = require("@discordjs/rest");
-    const { Routes } = require("discord-api-types/v10");
-    const rest = new REST({ version: "10" }).setToken(config.TOKEN || process.env.TOKEN);
+async function syncCommands(client) {
+    // Keep the loader's wire format. Never replace a good registry with a partial one.
+    if (client.commandLoadFailed || !client.commands.size) throw Error('Incomplete command set');
+    const body = JSON.parse(JSON.stringify([...client.commands.values()]));
+    const registered = await client.application.commands.fetch({ cache: false, withLocalizations: true });
+    const current = new Map([...registered.values()].map(cmd => [cmd.name, cmd]));
+    if (registered.size === body.length && body.every(cmd => {
+        const live = current.get(cmd.name);
+        // Discord supplies application defaults not present in command definitions.
+        return live?.equals({ integrationTypes: live.integrationTypes, contexts: live.contexts, ...cmd }, true);
+    })) return;
+    await client.rest.put(Routes.applicationCommands(client.user.id), { body });
+}
 
-    (async () => {
+const installed = new WeakSet();
+function watchActivity(client) {
+    if (installed.has(client)) return;
+    installed.add(client);
+    const playing = new WeakMap();
+    let last, timer, after = 0;
+    function update() {
+        timer = null;
+        const player = [...client.riffy.players.values()].find(p => p.playing);
+        const title = player?.current?.info?.title;
+        if (player && !title) return;
+        const next = title ? { name: '🎸 ' + title, type: ActivityType.Playing }
+            : { name: config.activityName, type: ActivityType.Listening };
+        if (last?.name === next.name && last.type === next.type) return;
         try {
-            await rest.put(Routes.applicationCommands(client.user.id), {
-                body: await client.commands,
-            });
-          console.log(`${colors.cyan}[ COMMANDS ]${colors.reset} ${colors.green}Commands Loaded Successfully ✅${colors.reset}`);
-        } catch (err) {
-            console.error("❌ Failed to load commands:", err.message);
+            client.user.setActivity(next);
+            last = next;
+            after = Date.now() + 5000;
+        } catch (error) {
+            client.ops?.fail('Discord API', error);
         }
-    })();
-
-    const defaultActivity = {
-        name: config.activityName,
-        type: ActivityType.Listening
-    };
-
-    async function updateStatus() {
- 
-        const activePlayers = Array.from(client.riffy.players.values()).filter(player => player.playing);
-
-        if (!activePlayers.length) {
-            //console.log("⏹️ No song is currently playing. Setting default status.");
-            client.user.setActivity(defaultActivity);
-            return;
-        }
-
-        const player = activePlayers[0];
-
-        if (!player.current || !player.current.info || !player.current.info.title) {
-            //console.log("⚠️ Current track info is missing. Keeping default status.");
-            return;
-        }
-
-        const trackName = player.current.info.title;
-        //console.log(`🎵 Now Playing: ${trackName}`);
-
-        client.user.setActivity({
-            name: `🎸 ${trackName}`,
-            type: ActivityType.playing
-        });
     }
+    function changed() {
+        if (timer) return;
+        // Coalesce rapid skips; read the final queue after Riffy removes players.
+        timer = setTimeout(update, Math.max(0, after - Date.now()));
+        timer.unref();
+    }
+    for (const event of ['trackStart', 'trackEnd', 'queueEnd', 'playerDisconnect', 'playerMigrated']) {
+        client.riffy.on(event, changed);
+    }
+    client.riffy.on('playerUpdate', player => {
+        if (playing.get(player) === player.playing) return;
+        playing.set(player, player.playing);
+        changed();
+    });
+    client.on('shardResume', () => { last = undefined; changed(); });
+    update();
+}
 
-    setInterval(updateStatus, 5000);
-
+module.exports = async client => {
+    watchActivity(client);
     client.errorLog = config.errorLog;
+    try {
+        await syncCommands(client);
+        console.log(colors.cyan + '[ COMMANDS ]' + colors.reset + ' ' + colors.green + 'Commands Loaded Successfully ✅' + colors.reset);
+    } catch (err) {
+        client.ops?.fail('Discord API', err);
+        console.error('❌ Failed to load commands:', err.code || err.name);
+    }
 };

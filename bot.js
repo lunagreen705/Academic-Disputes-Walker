@@ -37,10 +37,10 @@ async function runEvent(name, run, ...args) {
     catch (error) { client.ops.fail('事件 ' + name, error); }
 }
 const eventsPath = path.join(__dirname, "events");
-fs.readdir(eventsPath, (err, files) => {
+const eventsLoaded = new Promise(resolve => fs.readdir(eventsPath, (err, files) => {
   if (err) {
     console.error(`${colors.red}[ ERROR ] 無法讀取事件資料夾：${err.message}${colors.reset}`);
-    return;
+    return resolve();
   }
 
   files.forEach((file) => {
@@ -62,7 +62,8 @@ fs.readdir(eventsPath, (err, files) => {
       console.error(`${colors.red}[ ERROR ] 載入事件 ${file} 時發生錯誤：${err.message}${colors.reset}`);
     }
   });
-});
+  resolve();
+}));
 
 // ========== 載入指令  ==========
 
@@ -87,6 +88,7 @@ function loadCommands(dir) {
         });
         console.log(`${colors.cyan}[ COMMAND ]${colors.reset} 已載入指令：${colors.yellow}${command.name}${colors.reset}`);
       } catch (err) {
+        client.commandLoadFailed = true;
         console.error(`${colors.red}[ ERROR ] 無法載入指令 ${entry.name}：${err.message}${colors.reset}`);
       }
     }
@@ -184,7 +186,7 @@ client.on("raw", (d) => {
 
 // ========== 登入 BOT  ==========
 
-client.login(config.TOKEN || process.env.TOKEN).catch((e) => {
+eventsLoaded.then(() => client.login(config.TOKEN || process.env.TOKEN)).catch((e) => {
   console.log('\n' + '─'.repeat(40));
   console.log(`${colors.magenta}${colors.bright}🔐 TOKEN VERIFICATION${colors.reset}`);
   console.log('─'.repeat(40));

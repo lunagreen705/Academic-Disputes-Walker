@@ -57,6 +57,7 @@ async function poll({
                 log(error);
                 const code = codeOf(error);
                 health.state = 'retrying';
+                service?.suspend?.();
                 health.lastError = code;
                 health.lastErrorAt = now();
                 health.consecutiveFailures = failures + 1;

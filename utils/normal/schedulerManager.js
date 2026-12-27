@@ -65,7 +65,7 @@ async function postAffectionLeaderboard(client, channelId, limit = 10) {
         const leaderboard = await affectionManager.getAffectionLeaderboard(limit);
         if (leaderboard.length === 0) return;
 
-        const sortedUsers = leaderboard.sort((a, b) => b.affection - a.affection).slice(0, limit);
+        const sortedUsers = leaderboard;
         const embed = new EmbedBuilder().setTitle('💖 好感度排行榜 💖').setColor('#FF69B4').setTimestamp();
         
         // 從頻道取得伺服器物件
@@ -164,7 +164,10 @@ function loadPersonal() {
 }
 
 async function initializeScheduler(client, actions) {
-    activeCronTasks.forEach(job => job.stop());
+    for (const job of activeCronTasks) {
+        if (job.destroy) await job.destroy();
+        else await job.stop();
+    }
     activeCronTasks = [];
     try {
         const send = task => actions.sendDirectMessage(task, client);
@@ -221,7 +224,7 @@ async function initializeScheduler(client, actions) {
             activeCronTasks.push(cron.schedule(task.cronExpression, async () => {
                 try { await actions[task.action](task, client); client.ops?.mark(task.action, '正常'); }
                 catch (error) { client.ops?.fail(task.action, error); console.error('[SCHEDULER] 自動任務執行失敗', error.name); }
-            }, { timezone: task.timezone || 'Asia/Taipei' }));
+            }, { timezone: task.timezone || 'Asia/Taipei', noOverlap: true }));
         } catch (error) {
             console.error('[SCHEDULER] 自動排程格式錯誤', error.message);
         }
