@@ -3,11 +3,12 @@ const { EmbedBuilder, ApplicationCommandOptionType: T, MessageFlags, ButtonStyle
 const config = require('../../config');
 const inventory = require('../../utils/entertainment/inventoryManager');
 const decks = require('../../utils/entertainment/deckManager');
+const economy = require('../../utils/entertainment/economy');
 const PAGE_SIZE = 10;
 const label = type => type === 'title' ? '🏅 稱號' : '📦 物品';
 const escape = s => String(s).replace(/[\\`*_~|>]/g, '\\$&');
 const userOption = (required = false) => ({ name: '對象', description: '選擇玩家', type: T.User, required });
-const views = new Map([['查看', undefined], ['物品', 'item'], ['稱號', 'title']]);
+const views = new Map([['查看', undefined], ['物品', 'item'], ['稱號', 'title'], ['圖鑑', null]]);
 const idOption = (name = '編號', description = '輸入名稱或完整編號') => ({ name, description, type: T.String, required: true, autocomplete: true });
 const sub = (name, description, options = []) => ({ name, description, type: T.Subcommand, options });
 function expireReply(interaction) {
@@ -26,7 +27,10 @@ function line(item, equipped) { return `${label(item.type)}${item.rarity ? '【'
 function tradeLine(t) { return `\`${t._id}\`\n<@${t.from}> 提供 ${escape(t.give.name)} ⇄ <@${t.to}> 提供 ${escape(t.want.name)}\n截止：<t:${Math.floor(+t.expiresAt / 1000)}:R>`; }
 function owners() { const ids = config.ownerID; return Array.isArray(ids) ? ids.map(String) : typeof ids === 'string' ? ids.split(/[\s,]+/).filter(Boolean) : []; }
 async function inventoryPage(user, command, requested) {
-    const { items, equippedTitle } = await inventory.list(user.id, views.get(command));
+    const catalog = command === '圖鑑';
+    const { items, equippedTitle } = catalog
+        ? { items: economy.collection(await inventory.getProfile(user.id)).entries }
+        : await inventory.list(user.id, views.get(command));
     const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
     const page = Math.min(pages, Math.max(1, requested));
     const view = items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -36,7 +40,7 @@ async function inventoryPage(user, command, requested) {
         disabled: destination < 1 || destination > pages
     });
     return {
-        embeds: [embed(`🎒 ${user.username}｜${command}`, view.map(x => line(x, equippedTitle)).join('\n\n'))
+        embeds: [embed(`🎒 ${user.username}｜${command}`, view.map(x => catalog ? `${label(x.type)}【${x.rarity}】${escape(x.name)}` : line(x, equippedTitle)).join('\n\n'))
             .setFooter({ text: `第 ${page}/${pages} 頁・${items.length} 件｜僅本人可翻頁` })],
         components: pages > 1 ? [{ type: ComponentType.ActionRow, components: [
             button('上一頁', page - 1), button('下一頁', page + 1)
@@ -49,6 +53,9 @@ module.exports = {
         sub('查看', '查看全部收藏'),
         sub('物品', '查看異常物品'),
         sub('稱號', '查看已取得的稱號'),
+        sub('圖鑑', '按名稱、稀有度與類型查看收藏紀錄'),
+        sub('成就', '查看收藏成就及回收材料'),
+        sub('回收', '將一件物品永久換成材料，須再確認', [idOption()]),
         sub('詳情', '查看收藏品詳細資訊', [idOption()]),
         sub('裝備', '裝備一個持有的稱號', [idOption()]),
         sub('卸下', '卸下目前稱號'),
@@ -60,6 +67,20 @@ module.exports = {
     ],
     async handleButton(interaction) {
         const [, owner, command, page] = interaction.customId.split('|');
+        if (owner === interaction.user.id && command === '回收') {
+            const [, , , itemId, expires] = interaction.customId.split('|');
+            await interaction.deferUpdate();
+            let content;
+            try {
+                if (!(Date.now() < Number(expires))) throw new inventory.InventoryError('已逾時，物品仍在背包。');
+                const item = await inventory.inspect(owner, itemId);
+                const { amount, total } = await economy.recycle(owner, item);
+                content = `回收完成，取得 ${amount} 份材料，目前共 ${total} 份。`;
+            } catch (error) {
+                content = error instanceof inventory.InventoryError ? error.message : '回收結果未確認，請先查看背包。';
+            }
+            return interaction.editReply({ content, components: [] });
+        }
         if (owner !== interaction.user.id || !views.has(command) || !/^\d{1,4}$/.test(page)) {
             return interaction.reply({ content: '只能操作自己的背包。', flags: MessageFlags.Ephemeral });
         }
@@ -80,7 +101,8 @@ module.exports = {
             } else {
                 if (focused.name === '索取') return interaction.respond([]);
                 const { items, equippedTitle } = await inventory.list(userId, command === '裝備' ? 'title' : undefined);
-                choices = items.filter(x => command !== '交易' || (x.tradeable !== false && x.id !== equippedTitle)).map(x => ({ name: `${label(x.type)} ${x.name} (${x.id.slice(-6)})`.slice(0, 100), value: x.id }));
+                choices = items.filter(x => command !== '回收' || (x.type === 'item' && x.source !== 'test' && x.tradeable !== false))
+                    .filter(x => command !== '交易' || (x.tradeable !== false && x.id !== equippedTitle)).map(x => ({ name: `${label(x.type)} ${x.name} (${x.id.slice(-6)})`.slice(0, 100), value: x.id }));
             }
             await interaction.respond(choices.filter(x => x.name.toLowerCase().includes(q) || x.value.includes(q)).slice(0, 25));
         } catch (error) {
@@ -92,11 +114,31 @@ module.exports = {
         const command = interaction.options.getSubcommand();
         const userId = interaction.user.id;
         const options = interaction.options;
-        await interaction.deferReply();
+        await interaction.deferReply(command === '回收' ? { flags: MessageFlags.Ephemeral } : undefined);
         try {
             let result;
             switch (command) {
-                case '查看': case '物品': case '稱號': {
+                case '成就': {
+                    const { achievements, scrap } = economy.collection(await inventory.getProfile(userId));
+                    result = { embeds: [embed(`基地成就 · 材料 ${scrap} 份`,
+                        achievements.map(([name, done]) => (done ? '✅ ' : '🔒 ') + name).join('\n'))] };
+                    break;
+                }
+                case '回收': {
+                    const item = await inventory.inspect(userId, options.getString('編號', true));
+                    if (item.type !== 'item' || item.tradeable === false || item.source === 'test') {
+                        throw new inventory.InventoryError('只能回收可交易的正式物品。');
+                    }
+                    result = {
+                        content: `永久回收「${escape(item.name)}」可換得 ${economy.values[economy.card(item).rarity]} 份材料。無法復原，30 秒後取消。`,
+                        components: [{ type: 1, components: [{
+                            type: 2, style: 4, label: '確認回收',
+                            custom_id: `背包|${userId}|回收|${item.id}|${Date.now()+30000}`
+                        }] }]
+                    };
+                    break;
+                }
+                case '圖鑑': case '查看': case '物品': case '稱號': {
                     result = await inventoryPage(interaction.user, command, 1);
                     break;
                 }

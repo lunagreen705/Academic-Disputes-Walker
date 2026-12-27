@@ -65,28 +65,17 @@ function initTelegramBot(discordClient) {
   const bot = new TelegramBot(
     TG_TOKEN,
     {
-      polling: false
+      polling: false, request: { timeoutMs: 35000 }
     }
   );
 
-  bot.on('polling_error', error => {
+  bot.on('error', error => discordClient.ops.fail('TG 指令', error));
 
-    const cause =
-        error.cause?.cause ??
-        error.cause ??
-        error;
-
-    console.error('[ TELEGRAM ] 網路錯誤：', {
-        code: cause.code,
-        errors: cause.errors?.map(err => ({
-            code: err.code,
-            address: err.address,
-            port: err.port
-        }))
-    });
-
-});
-
+  function handle(operation) {
+    Promise.resolve().then(operation)
+      .then(() => discordClient.ops.mark('TG 指令', '正常'))
+      .catch(error => discordClient.ops.fail('TG 指令', error));
+  }
 
   // ========== 自動載入指令 ==========
 
@@ -109,7 +98,7 @@ function initTelegramBot(discordClient) {
 
     bot.onText(cmd.pattern, (msg, match) => {
 
-      cmd.execute({
+      handle(() => cmd.execute({
         bot,
         msg,
         match,
@@ -118,7 +107,7 @@ function initTelegramBot(discordClient) {
         addSubscriber,
         removeSubscriber,
         TG_ADMIN_ID
-      });
+      }));
 
     });
 
@@ -131,7 +120,7 @@ function initTelegramBot(discordClient) {
 
   // ========== Help ==========
 
-  bot.onText(/\/help/, (msg) => {
+  bot.onText(/^\/help$/, (msg) => {
 
     const list = files.map(f => {
 
@@ -144,16 +133,16 @@ function initTelegramBot(discordClient) {
     }).join('\n');
 
 
-    bot.sendMessage(
+    handle(() => bot.sendMessage(
       msg.chat.id,
       `📋 可用指令：\n\n${list}`
-    );
+    ));
 
   });
 
 
   console.log(
-    `${colors.cyan}[ TELEGRAM ]${colors.reset} ${colors.green}TG Bot 已啟動 ✅${colors.reset}`
+    `${colors.cyan}[ TELEGRAM ]${colors.reset} ${colors.green}TG 指令已載入 ✅${colors.reset}`
   );
 
 

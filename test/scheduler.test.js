@@ -32,7 +32,7 @@ class Builder {
 async function boot(telegram) {
     let client, ready, scheduled = 0, saved, tick;
     class Client {
-        constructor() { client = this; this.riffy = { init() {} }; this.user = { id: 'bot' }; }
+        constructor() { client = this; this.riffy = { init() {}, on() {} }; this.user = { id: 'bot' }; }
         once(name, handler) { if (name === 'clientReady') ready = handler; }
         on() {}
         async login() {}
@@ -56,11 +56,17 @@ async function boot(telegram) {
     });
     const config = { language: 'tw', commandsDir: 'commands/normal' };
     const route = load('events/interactionCreate.js', { path, '../config.js': config });
+    const services = load('utils/ops/services.js', {
+        './monitor': require('../utils/ops/monitor'), '../../config': config,
+        '../trpgManager/logManager': { initialize() {} },
+        '../entertainment/deckManager': { getAvailableDeckNames: () => ['異常物品', '隨機稱號'] },
+        '../Tg/TrManager': telegram
+    }, telegram ? { TG_TOKEN: 'fixture' } : {});
     load('bot.js', {
+        './utils/ops/services': services,
         path, 'discord.js': discord, './config.js': config, dotenv: { config() {} }, express: () => ({}),
         fs: { readdir() {}, readdirSync: () => [{ name: 'task.js', isDirectory: () => false }] },
         [path.join(__dirname, '../commands/normal/task.js')]: task,
-        './utils/Tg/TrManager.js': telegram || load('utils/Tg/TrManager.js', {}),
         './utils/db/mongodb': { async connectToDatabase() {}, getCollections() { return {}; } },
         './utils/music/player.js': { initializePlayer() {} }, './utils/trpgManager/logManager.js': { initialize() {} },
         './utils/entertainment/deckManager': { loadDecks() {} },
@@ -68,6 +74,7 @@ async function boot(telegram) {
         './utils/normal/schedulerManager': scheduler
     });
     await ready();
+    client.ops.close();
     const send = interaction => route(client, { guild: {}, user: { id: 'u' }, isButton: () => false,
         isStringSelectMenu: () => false, isModalSubmit: () => true, ...interaction });
     return { client, send, scheduled, tick, saved: () => saved };
@@ -77,8 +84,8 @@ test('scheduler starts once with no Telegram token, a failure, or long polling',
     for (const telegram of [
         undefined,
         { initTelegramBot() { throw Error('unavailable'); } },
-        { initTelegramBot: () => ({ startPolling: async () => { throw Error('polling'); } }) },
-        { initTelegramBot: () => ({ startPolling: () => new Promise(() => {}) }) }
+        { initTelegramBot: () => ({ getUpdates: async () => { throw Error('polling'); } }) },
+        { initTelegramBot: () => ({ getUpdates: () => new Promise(() => {}) }) }
     ]) {
         const { client, scheduled } = await boot(telegram);
         assert.equal(typeof client.taskActionFunctions?.sendDirectMessage, 'function');

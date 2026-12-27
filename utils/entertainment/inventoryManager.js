@@ -1,6 +1,6 @@
 'use strict';
 
-// Persistent inventory. Affection is deliberately not initialized or modified here.
+// Asset IDs remain in grantIds after transfer and recycling.
 const MAX_ITEMS = 1500;
 // Percentages by mission grade, highest first. The remaining probability is N.
 const MORNING_RATES = [
@@ -52,7 +52,6 @@ function createInventoryManager(getStorage) {
         return owned(await getProfile(userId), checkId(id));
     }
     // Only a trusted server-side caller may grant an asset. Never accept arbitrary client names/ownership.
-    // The same MongoDB profile will later hold affection, enabling atomic paid grants.
     async function grantReward(userId, { id, type, name, source = 'test', tradeable = true }) {
         checkId(userId); checkId(id); checkType(type);
         if (typeof name !== 'string' || !name.trim() || name.length > 100) throw new InventoryError('收藏品名稱不合法。');
@@ -88,7 +87,7 @@ function createInventoryManager(getStorage) {
         ] };
         filter[`inventory.${MAX_ITEMS - 1}`] = { $exists: false };
         update.$push = { inventory: reward };
-        update.$addToSet = { grantIds: id };
+        update.$addToSet = { grantIds: id, catalog: { type: reward.type, name: reward.name, rarity } };
         const { profiles } = getStorage();
         await profiles.updateOne({ _id: userId }, { $setOnInsert: {
             inventory: [], equippedTitle: null, grantIds: []
@@ -148,6 +147,7 @@ function createInventoryManager(getStorage) {
     }
     async function acceptTrade(userId, id) {
         checkId(userId); checkId(id);
+        const { card } = require('./economy');
         const { client, profiles, trades } = getStorage();
         // A replica set or sharded cluster is required. Never fall back to non-atomic writes.
         return client.withSession(session => session.withTransaction(async () => {
@@ -161,8 +161,8 @@ function createInventoryManager(getStorage) {
             const want = tradeable(to, offer.want.id);
             // Same-card IDs must never exist in both inventories.
             if (assets(from).some(x => x.id === want.id) || assets(to).some(x => x.id === give.id)) throw new InventoryError('收藏品資料衝突，請聯絡管理者。');
-            const a = await profiles.updateOne({ _id: offer.from }, { $set: { inventory: assets(from).map(x => x.id === give.id ? want : x) } }, { session });
-            const b = await profiles.updateOne({ _id: offer.to }, { $set: { inventory: assets(to).map(x => x.id === want.id ? give : x) } }, { session });
+            const a = await profiles.updateOne({ _id: offer.from }, { $addToSet: { catalog: { $each: [card(give), card(want)] } }, $set: { inventory: assets(from).map(x => x.id === give.id ? want : x) } }, { session });
+            const b = await profiles.updateOne({ _id: offer.to }, { $addToSet: { catalog: { $each: [card(give), card(want)] } }, $set: { inventory: assets(to).map(x => x.id === want.id ? give : x) } }, { session });
             const c = await trades.updateOne({ _id: id, status: 'pending', expiresAt: { $gt: new Date() } }, { $set: { status: 'completed', closedAt: new Date() } }, { session });
             if (a.modifiedCount !== 1 || b.modifiedCount !== 1 || c.modifiedCount !== 1) throw new InventoryError('交易資料已變更，請重新確認。');
             return { ...offer, status: 'completed' };

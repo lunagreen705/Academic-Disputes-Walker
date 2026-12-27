@@ -12,19 +12,15 @@ const folderIdCache = {
 const FOLDER_CACHE_TTL = 1000 * 60 * 30; // 資料夾結構的快取時間為 30 分鐘
 
 // --- 服務帳戶認證 (用於查詢功能) ---
-// 從 Secret Manager 讀取並解析 Google Service Account 的憑證 
-const serviceAccountData = fs.readFileSync('/etc/secrets/GOOGLE_SERVICE_ACCOUNT_JSON', 'utf8');
-const serviceAccountCredentials = JSON.parse(serviceAccountData);
-
-// 設定 Google API 認證，指定唯讀權限
-const serviceAccountAuth = new google.auth.GoogleAuth({
-  credentials: serviceAccountCredentials,
-  scopes: ['https://www.googleapis.com/auth/drive.readonly'], 
-});
-
-// 建立 Google Drive API 客戶端 (查詢功能)
-const drive = google.drive({ version: 'v3', auth: serviceAccountAuth });
-// ------------------------------------
+let drive;
+function getReader() {
+    if (!drive) {
+        const credentials = JSON.parse(fs.readFileSync('/etc/secrets/GOOGLE_SERVICE_ACCOUNT_JSON', 'utf8'));
+        const auth = new google.auth.GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/drive.readonly'] });
+        drive = google.drive({ version: 'v3', auth });
+    }
+    return drive;
+}
 
 // --- 常數設定 ---
 const LIBRARY_FOLDER_ID = '1NNbsjeQZrG8MQABXwf8nqaIHgRtO4_sY'; // 圖書館根目錄的 Google Drive 資料夾 ID
@@ -59,7 +55,7 @@ async function getAllLibraryFolderIds() {
 
     async function fetchSubfolders(currentFolderId) {
         try {
-            const res = await drive.files.list({
+            const res = await getReader().files.list({
                 q: `'${currentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed = false`,
                 fields: 'files(id)',
             });
@@ -92,7 +88,7 @@ async function getAllLibraryFolderIds() {
  */
 async function listSubfolders(parentId = null) {
   const folderId = parentId || LIBRARY_FOLDER_ID;
-  const res = await drive.files.list({ // <-- 這裡繼續使用 serviceAccountAuth 建立的 drive
+  const res = await getReader().files.list({ // <-- 這裡繼續使用 serviceAccountAuth 建立的 drive
     q: `'${folderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed = false`,
     fields: 'files(id, name)',
   });
@@ -107,7 +103,7 @@ async function listSubfolders(parentId = null) {
  */
 async function listAllBooksRecursively(folderId) {
   const folderIdToQuery = folderId || LIBRARY_FOLDER_ID;
-  const res = await drive.files.list({ // <-- 這裡繼續使用 serviceAccountAuth 建立的 drive
+  const res = await getReader().files.list({ // <-- 這裡繼續使用 serviceAccountAuth 建立的 drive
     q: `'${folderIdToQuery}' in parents and trashed = false`,
     fields: 'files(id, name, webViewLink, webContentLink, mimeType)',
   });
@@ -136,7 +132,7 @@ async function listAllBooksRecursively(folderId) {
  */
 async function listBooksAtLevel(folderId) {
   const folderIdToQuery = folderId || LIBRARY_FOLDER_ID;
-  const res = await drive.files.list({ // <-- 這裡繼續使用 serviceAccountAuth 建立的 drive
+  const res = await getReader().files.list({ // <-- 這裡繼續使用 serviceAccountAuth 建立的 drive
     q: `'${folderIdToQuery}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`,
     fields: 'files(id, name, webViewLink, webContentLink, mimeType)',
   });
@@ -184,7 +180,7 @@ async function searchBooks(keyword) {
 
 
     // 4. 執行這一次高效的 API 呼叫
-    const res = await drive.files.list({
+    const res = await getReader().files.list({
       q: fullQuery,
       fields: 'files(id, name, webViewLink, webContentLink, mimeType)',
       corpora: 'user', // 對於搜尋與服務帳戶共享的資料夾很重要

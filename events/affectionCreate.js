@@ -26,10 +26,12 @@ module.exports = {
     // 若訊息不包含「早上好基地」，則不回應
     if (!content.includes('早上好基地')) return;
 
+    try {
     // 取得當天使用者的問候次數（會遞增但只給一次好感）
     const day = affectionManager.getTodayDateStr();
-    const greetCount = affectionManager.getGreetCount(userId, day);
+    const greetCount = await affectionManager.getGreetCount(userId, day);
 
+    client.ops?.mark('簽到', '正常');
     // 🌅 第一次問候處理邏輯
     if (greetCount === 0) {
       let taskCompletion;
@@ -40,7 +42,7 @@ module.exports = {
         await message.reply('未能保存獎勵，尚未計入簽到。請稍後再說「早上好基地」。');
         return;
       }
-      const result = affectionManager.addAffection(userId, 1, day);
+      const result = await affectionManager.addAffection(userId, 1, day);
 
       // 若今天已經問候過，回傳 false（理論上不會觸發，保險用）
       if (result === false) {
@@ -159,8 +161,12 @@ module.exports = {
     const replyMessage = replies[Math.floor(Math.random() * replies.length)];
 
     // 更新 greetCount，但不加好感度
-    affectionManager.addAffection(userId, 0, day);
+    await affectionManager.addAffection(userId, 0, day);
     const summary = rewardMessage(await morning.deliver(userId));
     await message.reply(summary || replyMessage);
+    } catch (error) {
+      client.ops?.fail('簽到', error);
+      await message.reply('簽到狀態未確認，請稍後再試或查詢背包。').catch(() => {});
+    }
   }
 };

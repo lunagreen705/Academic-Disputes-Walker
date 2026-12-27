@@ -32,3 +32,6 @@ jobs:
       - run: npm run verify
       - if: matrix.node == 24
         run: npm audit --audit-level=high
+      - name: Verify balances, trades, Telegram links and restore on a disposable replica set
+        if: matrix.node == 24
+        run: bash scripts/test-mongo.sh

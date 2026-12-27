@@ -15,7 +15,7 @@ module.exports = {
 
 
             
-            const currentAffection = affectionManager.getAffection(userId);
+            const currentAffection = await affectionManager.getAffection(userId);
 
 
             const embed = new EmbedBuilder()

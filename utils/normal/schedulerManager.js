@@ -62,7 +62,7 @@ async function postAffectionLeaderboard(client, channelId, limit = 10) {
             return;
         }
 
-        const leaderboard = affectionManager.getAffectionLeaderboard(limit);
+        const leaderboard = await affectionManager.getAffectionLeaderboard(limit);
         if (leaderboard.length === 0) return;
 
         const sortedUsers = leaderboard.sort((a, b) => b.affection - a.affection).slice(0, limit);
@@ -98,7 +98,7 @@ async function postAffectionLeaderboard(client, channelId, limit = 10) {
         await channel.send({ embeds: [embed] });
 
     } catch (error) {
-        console.error(`${colors.red}[SCHEDULER]${colors.reset} 執行好感度排行榜任務時發生錯誤:`, error);
+        throw error;
     }
 }
 //=== 連動天氣模組排程  ===
@@ -152,7 +152,7 @@ async function postWeatherAndAirQuality(client, channelId) {
     await channel.send({ embeds: [embed] });
     console.log(`${colors.green}[SCHEDULER]${colors.reset} 已發送三市天氣＋空品資訊`);
   } catch (err) {
-    console.error(`${colors.red}[SCHEDULER]${colors.reset} 發送 天氣＋空品 任務失敗：`, err);
+    throw err;
   }
 }
 
@@ -172,12 +172,19 @@ async function initializeScheduler(client, actions) {
         reminders = createReminders(initial, save, task => actions.sendDirectMessage(task, client));
         // Persist the migration date once so a missed annual cron cannot slip another year.
         if (initial.some(t => t.nextAt == null)) save(reminders.list());
-        const tick = () => reminders.tick().catch(err => console.error('[TASK] 無法更新提醒狀態', err.code || err.name));
+        const tick = () => reminders.tick()
+            .then(() => client.ops?.mark('私人提醒', '正常'))
+            .catch(err => {
+                client.ops?.fail('私人提醒', err);
+                console.error('[TASK] 無法更新提醒狀態', err.code || err.name);
+            });
         activeCronTasks.push(cron.schedule('*/15 * * * * *', tick));
         void tick();
+        client.ops?.mark('私人提醒', '正常');
     } catch (error) {
         reminders = null;
         console.error('[TASK] 無法載入個人提醒，保留原始檔案', error.code || error.name);
+        client.ops?.fail('私人提醒', error);
     }
 
     // Only shared, non-personal schedules are read from GitHub.
@@ -206,8 +213,8 @@ async function initializeScheduler(client, actions) {
         if (!task.enabled || !['affectionLeaderboardPush', 'weatherAirQualityPush'].includes(task.action)) continue;
         try {
             activeCronTasks.push(cron.schedule(task.cronExpression, async () => {
-                try { await actions[task.action](task, client); }
-                catch (error) { console.error('[SCHEDULER] 自動任務執行失敗', error.message); }
+                try { await actions[task.action](task, client); client.ops?.mark(task.action, '正常'); }
+                catch (error) { client.ops?.fail(task.action, error); console.error('[SCHEDULER] 自動任務執行失敗', error.name); }
             }, { timezone: task.timezone || 'Asia/Taipei' }));
         } catch (error) {
             console.error('[SCHEDULER] 自動排程格式錯誤', error.message);

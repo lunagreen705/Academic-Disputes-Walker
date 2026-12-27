@@ -11,16 +11,9 @@ const colors = require("./UI/colors/colors");
 
 //========== 載入模組 ==========
 const { initializePlayer } = require("./utils/music/player.js");
-const { connectToDatabase, getCollections } = require("./utils/db/mongodb"); 
-// ========================================================
+const services = require('./utils/ops/services');
 const logModule = require("./utils/trpgManager/logManager.js");
-const deckManager = require("./utils/entertainment/deckManager");
-const affectionManager = require("./utils/entertainment/affectionManager");
-const aiManager = require("./utils/ai/aiManager");
-const personaManager = require("./utils/ai/personaManager");
-const botManager = require("./utils/normal/botManager");
-const libraryManager = require('./utils/normal/libraryManager');
-const { getAuth, saveToken, CLIENT_SECRET_PATH } = require('./utils/auth/oauth2.js'); 
+const { saveToken, CLIENT_SECRET_PATH } = require('./utils/auth/oauth2.js');
 const schedulerManager = require('./utils/normal/schedulerManager');
 
 
@@ -35,9 +28,14 @@ const client = new Client({
 });
 client.config = config;
 initializePlayer(client);
+client.ops = services.install(client);
 
 // ========== 載入事件 ==========
 
+async function runEvent(name, run, ...args) {
+    try { await run(client, ...args); }
+    catch (error) { client.ops.fail('事件 ' + name, error); }
+}
 const eventsPath = path.join(__dirname, "events");
 fs.readdir(eventsPath, (err, files) => {
   if (err) {
@@ -48,15 +46,14 @@ fs.readdir(eventsPath, (err, files) => {
   files.forEach((file) => {
     if (!file.endsWith(".js")) return;
     const eventPath = path.join(eventsPath, file);
-    const event = require(eventPath);
-
     try {
+      const event = require(eventPath);
       if (typeof event === "function") {
         const eventName = file.split(".")[0];
-        client.on(eventName, event.bind(null, client));
+        client.on(eventName, (...args) => runEvent(eventName, event, ...args));
         console.log(`${colors.cyan}[ EVENT ]${colors.reset} 舊式事件載入：${colors.yellow}${eventName}${colors.reset}`);
       } else if (event.name && typeof event.execute === "function") {
-        client.on(event.name, (...args) => event.execute(client, ...args));
+        client.on(event.name, (...args) => runEvent(event.name, event.execute.bind(event), ...args));
         console.log(`${colors.cyan}[ EVENT ]${colors.reset} 已載入事件：${colors.yellow}${event.name}${colors.reset}`);
       } else {
         console.warn(`${colors.red}[ EVENT ] 格式錯誤，跳過：${file}${colors.reset}`);
@@ -100,13 +97,6 @@ loadCommands(path.join(__dirname, config.commandsDir));
 
 // ========== Bot Ready  ==========
 
-// Telegram 的輪詢可能長時間不結束，不能阻塞 Discord 排程。
-async function startTelegram(client) {
-  const { initTelegramBot } = require('./utils/Tg/TrManager.js');
-  const tgBot = initTelegramBot(client);
-  if (tgBot) await tgBot.startPolling();
-}
-
 client.once("clientReady", async () => {
   console.log('\n' + '─'.repeat(40));
   console.log(`${colors.magenta}${colors.bright}🤖 DISCORD BOT STATUS${colors.reset}`);
@@ -114,39 +104,14 @@ client.once("clientReady", async () => {
   console.log(`${colors.cyan}[ SYSTEM ]${colors.reset} ${colors.green}Client logged as ${colors.yellow}${client.user.tag}${colors.reset}`);
   console.log(`${colors.cyan}[ MUSIC ]${colors.reset} ${colors.green}Riffy 已初始化，正在連接音樂節點${colors.reset}`);
   console.log(`${colors.cyan}[ TIME ]${colors.reset} ${colors.green}${new Date().toISOString().replace('T', ' ').split('.')[0]}${colors.reset}`);
-  client.riffy.init(client.user.id);
+  try { client.riffy.init(client.user.id); }
+  catch (error) { client.ops.fail('Lavalink', error); }
 
   
     try {
-        // 初始化所有需要資料庫或其他前置作業的模組
-        await connectToDatabase();
-        // =========================================================
-        // ===            初始化 TRPG 日誌記錄               ===
-        // =========================================================
-        try {
-            const collections = getCollections(); // 獲取所有資料庫集合
-            logModule.initialize(collections, { discord: client });    // 將集合傳入日誌模組進行初始化
-        } catch (error) {
-            console.error(`${colors.red}[ ERROR ] 初始化日誌模組失敗: ${error.message}${colors.reset}`);
-            logModule.initialize(null); // 即使失敗也初始化，使其進入安全的僅記憶體模式
-        }
-        // =========================================================
-        
-        // =========================================================
-        // ===            初始化牌堆              ===
-        // =========================================================
-        deckManager.loadDecks(); // 牌堆系統
+        services.start(client);
         require('./utils/entertainment/morningRewards').startRetries();
-        console.log(`${colors.cyan}[ SYSTEMS ]${colors.reset} ${colors.green}所有主要功能模組已準備就緒 ✅${colors.reset}`);
 
-        // =========================================================
-        // ===            初始化TG              ===
-        // =========================================================
-        startTelegram(client).catch(err => {
-            console.error('[ TELEGRAM ] 啟動或輪詢失敗：', err.message);
-        });
-
-        // =========================================================
         // ===            初始化排程器              ===
         // =========================================================
         console.log(`${colors.cyan}[ SCHEDULER ]${colors.reset} ${colors.yellow}正在初始化排程任務...${colors.reset}`);
@@ -198,7 +163,7 @@ client.once("clientReady", async () => {
         
         client.taskActionFunctions = taskActionFunctions; 
         
-        await schedulerManager.initializeScheduler(client, taskActionFunctions);
+        await client.ops.watch('排程', () => schedulerManager.initializeScheduler(client, taskActionFunctions), null);
 
     } catch (err) {
         console.error(`${colors.red}[ ERROR ] 準備就緒過程中發生錯誤：${err.message}${colors.reset}`);
@@ -229,6 +194,8 @@ client.login(config.TOKEN || process.env.TOKEN).catch((e) => {
 
 // ========== Express 網頁伺服器 ==========
 if (process.env.TRPG_PUBLIC_BASE_URL) logModule.installRoutes(app);
+const adminEnabled = !!process.env.OPS_ADMIN_TOKEN;
+if (adminEnabled) require('./utils/ops/admin').install(app, client.ops, process.env.OPS_ADMIN_TOKEN);
 
 try {
   // 讀取並解析 client_secret.json
@@ -293,5 +260,5 @@ try {
 } catch (error) {
   console.warn(`${colors.yellow}[OAUTH2]${colors.reset} ⚠️ 未找到 client_secret.json，Google Drive 相關功能將停用。`);
   // The TRPG reader does not require Google credentials.
-  if (process.env.TRPG_PUBLIC_BASE_URL) app.listen(port);
+  if (process.env.TRPG_PUBLIC_BASE_URL || adminEnabled) app.listen(port);
 }
