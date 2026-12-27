@@ -4,7 +4,9 @@
 
 ## 啟動順序
 
-`index.js` 載入 [bot.js](../bot.js)。進程同時承擔 Discord Gateway、定時工作、Telegram 收件及選用的 HTTP 路由。運行目錄固定為倉庫根目錄。單一部署只啟動一個程序，避免多個收件者搶同一組 Telegram 更新，或同時寫入私人檔案。
+倉庫根目錄的 `index.js` 載入 [bot.js](../bot.js)，負責 Discord Gateway、定時工作及選用的 HTTP 路由。單一部署只啟動一個程序，避免同時寫入私人檔案。
+
+[Telegram 作品通知](../telegram/README.md) 另從 `telegram/index.js` 啟動，獨立連接訂閱資料庫並接收私訊。兩個服務可分別安裝、啟動與停止。
 
 ```mermaid
 flowchart TD
@@ -14,7 +16,7 @@ flowchart TD
     C --> E["按設定掛載 Express"]
     D --> F["註冊全域指令"]
     D --> G["連接音樂節點"]
-    D --> H["檢查資料庫、牌堆與 Telegram"]
+    D --> H["檢查資料庫與牌堆"]
     D --> I["啟動補發與排程"]
     H --> J["資料庫連線成功"]
     J --> K["初始化團錄儲存"]
@@ -33,7 +35,7 @@ flowchart TD
 | 晚安事件與對話 | [aiCreate](../events/aiCreate.js) → `utils/ai` | 沿用原有對話與事件界線。簽到掉落與抽取由本地規則計算，不將玩家背包送入模型 |
 | 播放與續播 | `commands/music` → [player](../utils/music/player.js) → Riffy | `raw` 事件轉交語音狀態和語音伺服器更新。語音連線、節點可用性、音源可讀性須分開判斷 |
 | 提醒與天氣 | [schedulerManager](../utils/normal/schedulerManager.js) → `reminders.js`、`rainAlerts.js` | 共用排程可從 GitHub 載入。私人提醒寫入私有磁碟，初始化時會停止舊計時器 |
-| Telegram | [TrManager](../utils/Tg/TrManager.js) → [base](../tg-commands/base.js) → [links](../utils/Tg/links.js) | 只允許私訊查個人資料，從綁定關係取 Discord ID |
+| Telegram | [輪詢](../telegram/poll.js) → [私訊與通知](../telegram/notices.js) → [訂閱](../telegram/readers.js) | 只接受讀者私訊，作者 ID 與預覽均須驗證 |
 | 跑團與網頁 | `utils/trpgManager`、`web/trpg`、[TRPG 說明](TRPG.md) | 保留團錄寫入、閱讀權限與限時分享的界線 |
 | 維運 | [monitor](../utils/ops/monitor.js) → [Discord](../commands/normal/operations.js)、[後台 API](../utils/ops/admin.js)、`web/admin` | 只向前端送出固定服務名稱、狀態及簡短代碼，絕不送出原始例外、私訊或連線字串 |
 
@@ -42,7 +44,7 @@ flowchart TD
 1. 在 `commands/` 對應分類放入 CommonJS 模組。提供唯一的 `name`、`description`、`options`、`run(client, interaction, lang)`。載入器以名稱為鍵，重名會覆蓋舊指令。視需要加入 `autocomplete`、`handleButton`。耗時查詢先延後回覆，完成後編輯同一則訊息。
 2. 在 `events/` 可匯出函式，以檔名決定事件，或匯出 `name` 與 `execute`。後者可讓多個模組各自監聽訊息。處理文字訊息先排除 Bot、確認觸發條件。
 3. 規則與儲存放進 `utils/`。像 `createEconomy(getProfiles, legacy)` 一樣保留可替換的儲存入口，測試可控制時鐘、抽值或模擬斷線。好感度操作請使用 `await`，讓 JSON 與 MongoDB 模式都能工作。
-4. 新的 Telegram 指令放在 `tg-commands/`，提供名稱、說明、完整比對的 `pattern` 及 `execute`。傳回非同步結果，讓統一錯誤處理能接住失敗。涉及個人資料先檢查私訊和發送者。
+4. 作品通知相關程式與測試放在 `telegram/`。所有操作確認私訊和發送者。廣播必須由作者預覽並確認，無法判斷送達狀態時不自動重送。
 5. 新增服務時，只有可安全重做的檢查才註冊 `ops.watch`。寄送通知、扣點和轉移物品需各自處理重複請求。同步檢視 `/系統狀態` 可重試清單、備份清單、權限與測試。
 6. 新增持久欄位或集合時，列出舊資料的預設行為，補上舊版資料、併發和隔離還原測試，再更新資料手冊。既有資產 ID、交易狀態和已結算紀錄須跨版本保留。
 

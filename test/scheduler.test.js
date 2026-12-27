@@ -32,10 +32,11 @@ class Builder {
 async function boot(telegram) {
     let client, ready, scheduled = 0, saved, tick;
     class Client {
-        constructor() { client = this; this.riffy = { init() {}, on() {} }; this.user = { id: 'bot' }; }
+        constructor() { client = this; this.riffy = { nodes: [], init() {}, on() {} }; this.user = { id: 'bot' }; }
         once(name, handler) { if (name === 'clientReady') ready = handler; }
         on() {}
         async login() {}
+        isReady() { return true; }
     }
     const discord = { Client, Collection: Map, GatewayIntentBits: {}, EmbedBuilder: Builder,
         TextInputBuilder: Builder, ModalBuilder: Builder, ActionRowBuilder: Builder, TextInputStyle: {} };
@@ -80,17 +81,15 @@ async function boot(telegram) {
     return { client, send, scheduled, tick, saved: () => saved };
 }
 
-test('scheduler starts once with no Telegram token, a failure, or long polling', async () => {
-    for (const telegram of [
-        undefined,
-        { initTelegramBot() { throw Error('unavailable'); } },
-        { initTelegramBot: () => ({ getUpdates: async () => { throw Error('polling'); } }) },
-        { initTelegramBot: () => ({ getUpdates: () => new Promise(() => {}) }) }
-    ]) {
+test('Discord schedules tasks without starting Telegram even with a legacy token', async () => {
+    let starts = 0;
+    for (const telegram of [undefined, { initTelegramBot() { starts++; } }]) {
         const { client, scheduled } = await boot(telegram);
         assert.equal(typeof client.taskActionFunctions?.sendDirectMessage, 'function');
         assert.equal(scheduled, 1);
+        assert.ok(!client.ops.snapshot().services.some(row => row.name === 'Telegram'));
     }
+    assert.equal(starts, 0);
 });
 
 test('task menu opens a registered modal, acknowledges once and persists edits', async () => {

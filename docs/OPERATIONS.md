@@ -4,6 +4,8 @@
 
 ## 發布到 Render
 
+下列步驟適用於 Discord。Telegram 請另依[作品通知手冊](../telegram/README.md)部署，服務根目錄設為 `telegram`。更新 Discord 前先安排舊 Telegram 收件程序的切換，避免中斷通知。
+
 1. 先確認服務連接的 GitHub 倉庫、分支、自動部署規則與目前上線 SHA。記下上一個正常版本和已設定的變數名稱。在隔離環境驗收後再安排正式發布。
 2. 使用單一長駐 Node.js 24 程序。建置命令 `npm ci --engine-strict --no-audit --no-fund`，啟動命令 `npm start`。有網頁需求時選可接收 HTTP 的服務，使用平台的 `PORT`。只有 Google OAuth 設定可讀、設有 `TRPG_PUBLIC_BASE_URL` 或指定後台權杖時，現行程式才會開啟 HTTP 監聽。首頁由 Google OAuth 路徑提供，單開管理頁時 `/` 可能回 404。
 3. 依下表核對私有目錄。**重建容器前先匯出現有狀態**，確認新目錄可寫、重啟後仍存在。測試和正式環境不得共用 Token、私有磁碟、Telegram 收件程序和 MongoDB 叢集。
@@ -20,7 +22,7 @@
 | `BOT_STATE_DIR`、`MORNING_REWARD_DIR`、`TRPG_PENDING_DIR` | 提醒與事件、簽到補發、團錄補寫。詳見[檔案清單](DATABASE.md) |
 | `BASE_AFFECTION_FILE` | 已核對且存在的私有好感度 JSON 絕對路徑。指定後停止舊好感度的 GitHub 寫回 |
 | `BASE_ECONOMY`、`BASE_DRAW_COST`、`BASE_DRAW_PAUSED` | 預設 `0`、`1`、`0`。切換流程見下節。正式環境維持 `INVENTORY_TEST_GRANT=false` |
-| `TG_TOKEN`、`TG_ADMIN_ID` | Telegram 收件與管理員。缺 Token 時不啟動輪詢。管理員 ID 用十進位數字 |
+| `TG_TOKEN`、`TG_ADMIN_ID`、`TG_MONGODB_URI` | 僅供獨立的 Telegram 服務使用，見[設定範本](../telegram/.env.example) |
 | `OPS_ALERT_CHANNEL_ID`、`OPS_ADMIN_TOKEN` | 私有維運頻道和網頁管理權杖，可分別啟用，空白則關閉對應功能 |
 | `BACKUP_DIR`、`BACKUP_KEY_HEX` | 兩項都設定才排程，每天台北時間 03:00。`RESTORE_MONGODB_URI`、`RESTORE_DIR` 只在還原工作站使用 |
 | `GEMINI_API_KEY`、`GEMINI_CHAT_MODEL` | 對話及晚安事件。調整模型前請在測試頻道確認輸出與配額 |
@@ -59,9 +61,9 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 
 | 現象 | 先看哪裡 | 可以採取的動作 |
 | --- | --- | --- |
-| Telegram `ETIMEDOUT`、`EFATAL` | 區分 `Telegram` 收件與 `TG 指令` 回覆。查看部署機的網路、DNS 及錯誤時間 | 輪詢會重試。持續失敗才從同一部署環境檢查對外連線。單憑逾時無法定位是哪段路由 |
-| Telegram 401、403、409 | 查 Token、權限、第二個收件程序及既有 webhook | 輪詢暫停。先消除衝突，再重試 Telegram。換 Token 要重啟。系統不會自動刪 webhook |
-| Telegram 429 | 查看限流及下次檢查時間 | 等待重試，不重送公告。輪詢每次長等 20 秒，HTTP 逾時設為 35 秒 |
+| Telegram `ETIMEDOUT`、`EFATAL` | 查看作品通知程序的錯誤碼、部署機網路及 DNS | 收件失敗會退避重試，單憑逾時無法定位是哪段路由 |
+| Telegram 收件 401、403、409 | 查權杖、第二個收件程序及既有 Webhook | 啟動期間輪詢重疊可等待一次。持續衝突時會暫停，排除後重啟獨立程序 |
+| Telegram 429 | 查看限流時間 | 遵照限流等待。收件每次長等 20 秒，HTTP 逾時設為 35 秒 |
 | 無節點或播放中斷 | `/音樂狀態` 查可用節點及語音連線 | 現有播放器會嘗試轉移。全斷時先保留程序和佇列。節點已就緒仍失敗時，另查來源、權限及語音狀態事件 |
 | MongoDB 中斷 | 檢查網路、權限、叢集與 `mongodbUri` | 每分鐘檢查，失敗後重試。復原後先查原本的背包與交易紀錄，勿盲目補發 |
 | 牌堆異常或簽到未掉落 | 查兩個動態牌堆、目錄寫入權限、背包容量、待發檔 | 每五分鐘檢查核心牌堆並嘗試補發。釋出容量後再次問候，勿刪待發檔 |
@@ -69,8 +71,8 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 | Gemini 429 | 查配額與模型名 | 對話入口冷卻一分鐘，等下一次呼叫驗證，不自動重送原文 |
 | 備份失敗 | 查磁碟、目錄、容量、來源與金鑰 | 保留上次已驗證的檔案，按[還原手冊](RECOVERY.md)手動建立並驗證 |
 
-## Telegram 給客服的驗收路徑
+## Telegram 讀者訂閱驗收
 
-Discord 執行 `/電報 綁定`，五分鐘內私訊 Telegram Bot 執行 `/link 綁定碼`。取得新碼會撤銷同一人的舊碼，重啟也會清空未用碼。已綁定的雙方不能直接覆蓋。`/me` 顯示好感度、稱號、材料及收藏進度。`/bag 2` 查第二頁，一頁十件。群組不提供個人查詢。`/status` 僅 Telegram 管理員私訊可用。
+只在測試 Bot 和隔離名單驗收。作者私訊 `/share`，讀者開啟連結並按「開始」，再用 `/menu` 核對狀態。作者用 `/count` 查人數，透過 `/announce` 預覽並確認章節通知。讀者可按「取消訂閱」或用 `/stop` 退訂。
 
-`/unlink` 或 Discord 的 `/電報 解除` 可解除綁定。公告訂閱另由 `/start`、`/stop` 處理，解除綁定不等於退訂。`/ping` 可測收發。`/announce` 會對訂閱者廣播，請勿拿正式訂閱名單做測試。
+**舊版 `/announce` 直接廣播。** 切換前先核對版本並停止舊輪詢程序。Discord 的 `/系統狀態` 不管理獨立的讀者通知。

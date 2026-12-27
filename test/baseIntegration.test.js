@@ -95,19 +95,20 @@ integration('an authenticated backup restores BSON and private state only to an 
     await assert.rejects(open(encrypted, secret));
 });
 
-integration('links are single-use, expire, and cannot replace an existing account', async t => {
+integration('reader subscriptions reuse legacy chat IDs and exclude groups and duplicates', async t => {
     const { db } = await fixture(t);
-    const { createLinks } = require('../utils/Tg/links');
-    let time = 0;
-    const links = createLinks(() => db.collection('Links'), () => time);
-    const key = links.issue(alice);
-    assert.equal(await links.bind(100, key), true);
-    assert.equal(await links.bind(101, key), false);
-    assert.equal(await links.bind(101, links.issue(alice)), false);
-    assert.equal(await links.bind(100, links.issue(bob)), false);
-    const expired = links.issue(bob);
-    time += 300001;
-    assert.equal(await links.bind(202, expired), false);
-    await links.unlink('discord', alice);
-    assert.equal(await links.find(100), undefined);
+    const { createReaders } = require('../telegram/readers');
+    const records = db.collection('Subscribers');
+    const readers = createReaders(records);
+    await records.insertMany([{ chatId: 11 }, { chatId: 11 }, { chatId: -44 }, { chatId: '12' }]);
+    assert.equal(await readers.join(11), false);
+    assert.deepEqual(await readers.list(), [11]);
+    const results = await Promise.all([readers.join(22), readers.join(22)]);
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal(await records.countDocuments({ chatId: 22 }), 1);
+    await readers.leave(11);
+    assert.equal(await readers.has(11), false);
+    assert.deepEqual(await readers.list(), [22]);
+    await assert.rejects(readers.join(-44));
+    assert.equal(await records.countDocuments({ chatId: -44 }), 1);
 });

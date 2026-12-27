@@ -13,7 +13,8 @@
 
 - `/背包 圖鑑`、`/背包 成就` 和 `/背包 回收` 使用自己的收藏。公開清單只有本人能翻頁，約一分鐘後刪除。回收會永久消耗物品，需本人再確認一次。
 - `/draw` 的異常物品與隨機稱號可選擇消耗好感度。預設關閉，啟用前請先讀[帳本切換與遊戲規則](docs/DATABASE.md)，備份並核對舊帳本。其他牌堆與早安任務維持免費。
-- `/電報 綁定` 可透過一次性代碼在 Telegram 私訊查詢自己的背包。維運人員可用 `/系統狀態` 查看服務。網頁後台及每日備份需分別設定。
+- [Telegram 作品更新通知](telegram/README.md) 獨立啟動。讀者按「開始」訂閱，作者私訊 `/share` 取得連結、`/announce` 預覽後確認發送。
+- 維運人員可用 `/系統狀態` 查看 Discord 服務。網頁後台及每日備份需分別設定。
 
 ## 專案介紹
 
@@ -27,7 +28,7 @@ Academic Disputes Walker 是基於 [PrimeMusic-Lavalink](https://github.com/Ponn
 | --- | --- |
 | 音樂服務 | 音樂播放、佇列、音量、播放清單、自動播放及音效設定 |
 | AI 互動 | Gemini API 整合、AI 對話與角色設定管理 |
-| 跨平台通訊 | Discord 機器人、Telegram 指令、訂閱及公告模組 |
+| 作品更新通知 | 獨立的 Telegram 讀者訂閱與作者公告服務 |
 | 社群娛樂 | 塔羅牌占卜、抽牌、好感度互動 |
 | [TRPG 輔助](docs/TRPG.md) | Call of Cthulhu（CoC）調查員卡、進階擲骰、技能與理智檢定、分場圖文日誌、書籤、玩家統計、限時閱讀連結及 HTML／Word／TXT／畫布檔匯出 |
 | 日常工具 | 天氣查詢、任務設定、資料與圖書管理相關模組 |
@@ -40,7 +41,7 @@ Academic Disputes Walker 是基於 [PrimeMusic-Lavalink](https://github.com/Ponn
 相較於上游音樂機器人，目前版本增加或擴充了以下功能模組：
 
 - **AI 與角色互動**：新增 AI 及角色設定管理模組。
-- **Telegram 平台整合**：建立 Telegram 指令處理、公告與訂閱資料管理。
+- **Telegram 作品通知** 支援私訊訂閱、退訂、章節連結與發送統計。
 - **TRPG 與社群娛樂**：加入擲骰、跑團紀錄、塔羅與抽牌等互動功能。
 - **任務自動化**：建立排程管理、定時任務及資料同步相關流程。
 - **資料管理**：擴充 MongoDB 集合與管理模組，支援播放清單、跑團資料、訂閱者與授權資料。
@@ -70,7 +71,7 @@ Academic-Disputes-Walker/
 ├── index.js           # 程式進入點
 ├── index.html         # 專案網頁
 ├── commands/          # Discord 指令（AI、娛樂、音樂、一般工具、TRPG）
-├── tg-commands/       # Telegram 指令
+├── telegram/          # 獨立的讀者通知 Bot，含自己的依賴與設定
 ├── events/            # 事件處理
 ├── utils/             # 各功能管理器、API、資料庫及授權整合
 ├── data/              # 功能設定與資料檔案
@@ -97,7 +98,7 @@ npm run verify
 - Riffy 1.0.12 的自動播放功能使用 jsdom。專案僅對 Riffy 指定 jsdom 27.4.0，讓鎖檔使用已修正的 parse5 8.1.1。升級 Riffy 時請重新檢查這項設定並測試自動播放。
 - docx 固定在 9.7.1，保留 Node.js 20 相容性。更新時需同時檢查 nanoid 的執行環境需求。
 
-啟動前，請依照程式中的環境變數讀取方式及設定檔，配置 Discord、Telegram、MongoDB、Lavalink 與需要使用的第三方服務。請使用本機環境變數保存憑證，避免將 Token、API Key 或其他敏感資料提交至公開倉庫。
+啟動前，請依照程式中的環境變數讀取方式及設定檔，配置 Discord、MongoDB、Lavalink 與需要使用的第三方服務。請使用本機環境變數保存憑證，避免將 Token、API Key 或其他敏感資料提交至公開倉庫。
 
 ```bash
 npm start
@@ -115,7 +116,7 @@ npm start
 
 ### 排程與簽到補發
 
-- 未設定 `TG_TOKEN` 時，Discord 排程仍可運作。用 `/task edit` 編輯提醒時，時間留空可保留原排程。
+- 根目錄 `npm start` 只啟動 Discord 服務。用 `/task edit` 編輯提醒時，時間留空可保留原排程。
 - 「早上好基地」首次簽到會先保存待發紀錄。背包已滿時請先清出空間，再次問候就會重試。機器人啟動時也會檢查待發紀錄，之後每輪結束五分鐘再檢查一次。
 - 待發紀錄預設寫入 `data/entertainment/affection/morning-pending.json`。這個檔案含有使用者編號，已排除在 Git 和好感度自動同步之外。單一機器人程序需能讀寫此目錄。若重新部署會清空本機檔案，請將環境變數 `MORNING_REWARD_DIR` 指向可持久保存的私有目錄。切換目錄前先停機，並移入原有待發檔案。
 
