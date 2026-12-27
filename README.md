@@ -2,7 +2,7 @@
 
 > 以開源音樂機器人為基礎，擴充 AI 互動、跨平台通訊、社群娛樂及任務自動化的多功能機器人專案。
 
-[![Node.js](https://img.shields.io/badge/Node.js-20.x-339933)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)](https://nodejs.org/)
 [![Discord.js](https://img.shields.io/badge/discord.js-v14-5865F2)](https://discord.js.org/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-NoSQL-47A248)](https://www.mongodb.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -44,13 +44,13 @@ Academic Disputes Walker 是基於 [PrimeMusic-Lavalink](https://github.com/Ponn
 
 | 類別 | 技術 |
 | --- | --- |
-| 執行環境 | Node.js 20.x、JavaScript、npm |
+| 執行環境 | Node.js 20 / 22 / 24、JavaScript、npm |
 | 社群平台 | discord.js、node-telegram-bot-api |
 | 後端服務 | Express |
 | 資料儲存 | MongoDB、JSON |
 | AI 與外部服務 | Google GenAI SDK、Google APIs、OAuth 2.0、GitHub API |
 | 排程 | node-cron |
-| 音樂整合 | Riffy、Lavalink、Spotify API、YouTube 搜尋相關套件 |
+| 音樂整合 | Riffy、Lavalink、Spotify API |
 | 網頁 | HTML、CSS |
 | 版本控制 | Git、GitHub |
 
@@ -73,13 +73,21 @@ Academic-Disputes-Walker/
 
 ## 本機開發
 
-專案使用 Node.js 20.x（依 package.json 設定）。
+建議使用 Node.js 24。也支援 20.19 以上的 20.x 與 22.13 以上的 22.x。MongoDB 驅動程式已升級至 7.10，請先確認伺服器為 [MongoDB 4.4 或以上](https://www.mongodb.com/docs/drivers/node/current/reference/upgrade/)。
 
 ```bash
 git clone https://github.com/lunagreen705/Academic-Disputes-Walker.git
 cd Academic-Disputes-Walker
-npm install
+npm ci
+npm run verify
 ```
+
+部署時請使用 `npm ci` 依照 `package-lock.json` 安裝。更新套件後一起提交套件清單和鎖檔，並在乾淨環境執行 `npm ci --engine-strict`、`npm run verify` 和 `npm audit`。
+
+`npm run verify` 會執行離線測試並在 `data/runtime` 建置團錄畫布及人物卡。這些檢查不需要正式憑證。只想測試程式時可用 `npm test`。
+
+- Riffy 1.0.12 的自動播放功能使用 jsdom。專案僅對 Riffy 指定 jsdom 27.4.0，讓鎖檔使用已修正的 parse5 8.1.1。升級 Riffy 時請重新檢查這項設定並測試自動播放。
+- docx 固定在 9.7.1，保留 Node.js 20 相容性。更新時需同時檢查 nanoid 的執行環境需求。
 
 啟動前，請依照程式中的環境變數讀取方式及設定檔，配置 Discord、Telegram、MongoDB、Lavalink 與需要使用的第三方服務。請使用本機環境變數保存憑證，避免將 Token、API Key 或其他敏感資料提交至公開倉庫。
 

@@ -43,14 +43,10 @@ async function connectToDatabase() {
         return;
     }
 
-    if (!client) {
-        client = new MongoClient(mongoURI);
-    }
-
     try {
-        if (!client.topology || client.topology.isDestroyed()) {
-            await client.connect();
-        }
+        // connect() 會重用連線，無需讀取驅動程式內部的 topology。
+        if (!client) client = new MongoClient(mongoURI);
+        await client.connect();
 
         // --- 初始化音樂功能資料庫和集合 ---
         musicDb = client.db("Academic-Disputes-music");

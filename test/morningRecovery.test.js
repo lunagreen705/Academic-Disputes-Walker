@@ -184,3 +184,24 @@ test('base storage can retry when MongoDB was unavailable at boot', async () => 
     assert.equal(db.getBaseStorage().trades, 'Trades');
     assert.equal(instances, 2);
 });
+
+test('MongoDB driver reuses the client and supports the base session API offline', async t => {
+    const { MongoClient } = require('mongodb');
+    // Exercise real database and collection handles without connecting to a server.
+    t.mock.method(MongoClient.prototype, 'connect', async function () { return this; });
+    const db = load('utils/db/mongodb.js', {
+        mongodb: { MongoClient }, dotenv: { config() {} },
+        '../../config.js': { mongodbUri: 'mongodb://127.0.0.1:27017' }
+    });
+    await db.connectToDatabase();
+    const { client, profiles, trades } = db.getBaseStorage();
+    t.after(() => client.close());
+    await db.connectToDatabase();
+    assert.equal(db.getBaseStorage().client, client);
+    assert.equal(profiles.namespace, 'Academic-Disputes-base.Profiles');
+    assert.equal(trades.namespace, 'Academic-Disputes-base.Trades');
+    assert.equal(db.getCollections().cocCharacterCollection.namespace, 'TRPG-CoC-Records.CoCCharacters');
+    const active = await client.withSession(session =>
+        session.withTransaction(async () => session.inTransaction()));
+    assert.equal(active, true);
+});
