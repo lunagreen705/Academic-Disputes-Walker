@@ -58,7 +58,7 @@ function fixture(t) {
         setFooter() { return this; }
     }
     const affection = load('utils/entertainment/affectionManager.js', {
-        path, fs: { existsSync: () => true, readFileSync: () => '{}', writeFileSync() {} }
+        path, fs: { existsSync: () => true, readFileSync: () => '{}', promises: { async writeFile() {}, async rename() {} } }
     });
     affection.getTodayDateStr = () => state.today;
     state.points = () => affection.getAffection(uid);

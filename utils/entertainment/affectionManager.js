@@ -66,21 +66,36 @@ function initializeAffectionData() {
 if (process.env.BOT_STATE_STORAGE !== 'mongo') initializeAffectionData();
 
 // === 儲存並同步資料 ===
+// At most one active write plus one coalesced snapshot. The caller awaits
+// local durability. GitHub propagation has its own ordered, bounded queue.
+function latest(write) {
+    let active = Promise.resolve(), queued;
+    return value => {
+        if (queued) {
+            queued.value = value;
+            return queued.done;
+        }
+        const next = queued = { value };
+        next.done = active.then(() => {
+            queued = undefined;
+            return write(next.value);
+        });
+        active = next.done.catch(() => {});
+        return next.done;
+    };
+}
+const publish = latest(pushToGitHub);
+const persist = latest(async () => {
+    const json = JSON.stringify(userAffectionData, null, 2);
+    await fs.promises.writeFile(DATA_FILE + '.tmp', json, { mode: 0o600 });
+    await fs.promises.rename(DATA_FILE + '.tmp', DATA_FILE);
+    if (!process.env.BASE_AFFECTION_FILE) {
+        publish(json).catch(err => console.error('[AFFECTION MANAGER] GitHub', err.code || err.name));
+    }
+});
 function saveData() {
     if (useProfiles || loadFailed) return;
-    try {
-        if (typeof userAffectionData !== 'object' || !userAffectionData) return;
-
-        const json = JSON.stringify(userAffectionData, null, 2);
-        fs.writeFileSync(DATA_FILE, json, 'utf8');
-        console.log('[AFFECTION MANAGER] 💾 本地好感度資料已儲存。');
-
-        if (!process.env.BASE_AFFECTION_FILE) pushToGitHub(json).catch(err =>
-            console.error('[AFFECTION MANAGER] ❌ 推送 GitHub 時發生錯誤：', err.message)
-        );
-    } catch (err) {
-        console.error('[AFFECTION MANAGER] ❌ 儲存好感度資料失敗：', err.message);
-    }
+    return persist();
 }
 
 // === 推送至 GitHub ===
@@ -96,6 +111,7 @@ async function pushToGitHub(content) {
 
     try {
         const res = await fetch(apiUrl, {
+            signal: AbortSignal.timeout(10000),
             headers: {
                 'Authorization': `Bearer ${GH_TOKEN}`,
                 'User-Agent':    'Discord-Bot',
@@ -136,6 +152,7 @@ async function pushToGitHub(content) {
         });
 
         const res = await fetch(apiUrl, {
+            signal: AbortSignal.timeout(10000),
             method:  'PUT',
             headers: {
                 'Authorization': `Bearer ${GH_TOKEN}`,
@@ -236,13 +253,12 @@ function addAffection(userId, amount = 1, today = getTodayDateStr(), reservation
         secret = getRandomResponse(0, true);
     }
 
-    if (changed || changedDuringAdd) saveData();
-
-    return {
+    const result = {
         greetDate: today,
         newAffection:         user.affection,
         optionalSecretReveal: secret,
     };
+    return changed || changedDuringAdd ? saveData().then(() => result) : result;
 }
 
 function getAffection(userId) {

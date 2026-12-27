@@ -4,7 +4,8 @@ const config = require('../../config.js');
 const musicIcons = require('../../UI/icons/musicicons.js');
 const SpotifyWebApi = require('spotify-web-api-node');
 const { getData } = require('spotify-url-info')(require('node-fetch'));
-const requesters = new Map();
+// Scope each attribution to that queue entry, including repeated URIs across guilds.
+const requesters = new WeakMap();
 
 const spotifyApi = new SpotifyWebApi({
     clientId: process.env.spotifyClientId,
@@ -120,7 +121,7 @@ async function play(client, interaction, lang) {
                 for (const track of tracks) {
                     track.info.requester = interaction.user.username;
                     player.queue.add(track);
-                    requesters.set(track.info.uri, interaction.user.username);
+                    requesters.set(track, interaction.user.username);
                 }
 
                 await client.riffy.playIfIdle(player);
@@ -138,7 +139,7 @@ async function play(client, interaction, lang) {
                 const track = tracks.shift();
                 track.info.requester = interaction.user.username;
                 player.queue.add(track);
-                requesters.set(track.info.uri, interaction.user.username);
+                requesters.set(track, interaction.user.username);
 
                 await client.riffy.playIfIdle(player);
 
@@ -199,7 +200,7 @@ async function play(client, interaction, lang) {
 
                         selectedTrack.info.requester = interaction.user.username;
                         player.queue.add(selectedTrack);
-                        requesters.set(selectedTrack.info.uri, interaction.user.username);
+                        requesters.set(selectedTrack, interaction.user.username);
 
                         await client.riffy.playIfIdle(player);
 
@@ -248,7 +249,7 @@ async function play(client, interaction, lang) {
             if (tracks.length > 0) {
                 const trackInfo = tracks[0];
                 player.queue.add(trackInfo);
-                requesters.set(trackInfo.info.uri, interaction.user.username);
+                requesters.set(trackInfo, interaction.user.username);
             }
         }
 

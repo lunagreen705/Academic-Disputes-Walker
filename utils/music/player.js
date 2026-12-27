@@ -6,11 +6,15 @@ const { Dynamic } = require("musicard");
 const config = require("../../config.js");
 const musicIcons = require('../../UI/icons/musicicons.js');
 const colors = require('../../UI/colors/colors.js');
-const fs = require("fs");
-const path = require("path");
 const axios = require('axios');
 const { getCollections } = require('../db/mongodb.js');
 const guildTrackMessages = new Map();
+
+function forgetMessage(guildId, messageId) {
+    const remaining = guildTrackMessages.get(guildId)?.filter(m => m.messageId !== messageId);
+    if (remaining?.length) guildTrackMessages.set(guildId, remaining);
+    else guildTrackMessages.delete(guildId);
+}
 
 async function sendMessageWithPermissionsCheck(channel, embed, attachment, actionRow1, actionRow2) {
     try {
@@ -75,15 +79,14 @@ process.on("unhandledRejection", (err) => {
             return;
         }
         const guildId = player.guildId;
-        const trackUri = track.info.uri;
         let requesterDisplay = "Autoplay/Unknown";
-        const requesterUser = requesters.get(trackUri);
+        const requesterUser = requesters.get(track);
         if (requesterUser) {
             requesterDisplay = typeof requesterUser === 'string' ? requesterUser : (requesterUser.tag || requesterUser.username || "User");
         }
 
 
-        await cleanupPreviousTrackMessages(channel, guildId);
+        await cleanupTrackMessages(client, player);
 
         try {
             const musicard = await Dynamic({
@@ -98,10 +101,7 @@ process.on("unhandledRejection", (err) => {
                 authorColor: '#696969',
             });
 
-            const cardPath = path.join(__dirname, 'musicard.png');
-            fs.writeFileSync(cardPath, musicard);
-
-            const attachment = new AttachmentBuilder(cardPath, { name: 'musicard.png' });
+            const attachment = new AttachmentBuilder(musicard, { name: 'musicard.png' });
             const embed = new EmbedBuilder()
             .setAuthor({ 
                 name: '正在播放♫..', 
@@ -130,7 +130,7 @@ process.on("unhandledRejection", (err) => {
                         let title = queuedTrack.info.title;
                         if (title.length > 40) title = title.substring(0, 37) + "..."; 
                         
-                        const queuedRequesterUser = requesters.get(queuedTrack.info.uri);
+                        const queuedRequesterUser = requesters.get(queuedTrack);
                         let requesterInfo = "";
                         if (queuedRequesterUser) {
                             requesterInfo = ` (by ${typeof queuedRequesterUser === 'string' ? queuedRequesterUser : (queuedRequesterUser.tag || queuedRequesterUser.username || 'User')})`;
@@ -163,10 +163,9 @@ process.on("unhandledRejection", (err) => {
                 guildTrackMessages.get(guildId).push({
                     messageId: message.id,
                     channelId: channel.id,
-                    type: 'track'
+                    type: 'track',
+                    collector: setupCollector(client, player, channel, message)
                 });
-
-                const collector = setupCollector(client, player, channel, message);
             }
 
         } catch (error) {
@@ -224,13 +223,17 @@ process.on("unhandledRejection", (err) => {
 });
 }
 
-async function cleanupPreviousTrackMessages(channel, guildId) {
+async function cleanupTrackMessages(client, player, types = ['track']) {
+    const guildId = player.guildId;
     const messages = guildTrackMessages.get(guildId) || [];
-    const messagesToDelete = messages.filter(m => m.type === 'track'); // 只選取 'track' 類型
+    const messagesToDelete = messages.filter(m => types.includes(m.type));
 
     for (const messageInfo of messagesToDelete) {
+        forgetMessage(guildId, messageInfo.messageId);
+        clearInterval(messageInfo.intervalId);
+        messageInfo.collector?.stop('cleanup');
         try {
-            const fetchChannel = channel.client.channels.cache.get(messageInfo.channelId);
+            const fetchChannel = client.channels.cache.get(messageInfo.channelId);
             if (fetchChannel) {
                 const message = await fetchChannel.messages.fetch(messageInfo.messageId).catch(() => null);
                 if (message) {
@@ -240,40 +243,6 @@ async function cleanupPreviousTrackMessages(channel, guildId) {
         } catch (error) {
             console.error("Error cleaning up previous track message:", error);
         }
-    }
-    // 從 guildTrackMessages 中移除已刪除的 'track' 訊息，保留其他類型
-    const remainingMessages = messages.filter(m => m.type !== 'track');
-    if (remainingMessages.length > 0) {
-        guildTrackMessages.set(guildId, remainingMessages);
-    } else {
-        guildTrackMessages.delete(guildId);
-    }
-}
-
-async function cleanupTrackMessages(client, player, typesToDelete = ['track']) { // typesToDelete 預設只刪除 'track'
-    const guildId = player.guildId;
-    const messages = guildTrackMessages.get(guildId) || [];
-    const messagesOfTypeToDelete = messages.filter(m => typesToDelete.includes(m.type));
-
-    for (const messageInfo of messagesOfTypeToDelete) {
-        try {
-            const channel = client.channels.cache.get(messageInfo.channelId);
-            if (channel) {
-                const message = await channel.messages.fetch(messageInfo.messageId).catch(() => null);
-                if (message) {
-                    await message.delete().catch(() => {});
-                }
-            }
-        } catch (error) {
-            console.error("Error cleaning up track message:", error);
-        }
-    }
-
-    const remainingMessages = messages.filter(m => !typesToDelete.includes(m.type));
-    if (remainingMessages.length > 0) {
-        guildTrackMessages.set(guildId, remainingMessages);
-    } else {
-        guildTrackMessages.delete(guildId);
     }
 }
 
@@ -322,6 +291,7 @@ function setupCollector(client, player, channel, message) {
     });
 
     collector.on('end', (collected, reason) => {
+        if (reason === 'cleanup') return;
         console.log(`Collector ended for message ${message.id}. Reason: ${reason}. Disabling components.`);
         if (message.editable) {
             const disabledActionRow1 = createActionRow1(true);
@@ -349,7 +319,7 @@ async function handleInteraction(i, player, channel, client, originalMessage) {
 
             let description = "";
             if (currentTrack) {
-                const requesterUserCurrent = requesters.get(currentTrack.info.uri);
+                const requesterUserCurrent = requesters.get(currentTrack);
                 let requesterDisplayCurrent = "Autoplay/Unknown";
                 if (requesterUserCurrent) {
                      requesterDisplayCurrent = typeof requesterUserCurrent === 'string' ? requesterUserCurrent : (requesterUserCurrent.tag || requesterUserCurrent.username || "User");
@@ -369,7 +339,7 @@ async function handleInteraction(i, player, channel, client, originalMessage) {
                         let title = track.info.title;
                         if (title.length > 45) title = title.substring(0, 42) + "...";
                         
-                        const requesterUserNext = requesters.get(track.info.uri);
+                        const requesterUserNext = requesters.get(track);
                         let requesterDisplayNext = "Autoplay/Unknown";
                         if (requesterUserNext) {
                             requesterDisplayNext = typeof requesterUserNext === 'string' ? requesterUserNext : (requesterUserNext.tag || requesterUserNext.username || "User");
@@ -647,8 +617,7 @@ async function showLyrics(channel, player, client) {
             if (message && !message.deleted) {
                 await message.delete().catch(() => {});
             }
-            const currentMessages = guildTrackMessages.get(guildId) || [];
-            guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+            forgetMessage(guildId, message.id);
             return;
         }
 
@@ -667,21 +636,19 @@ async function showLyrics(channel, player, client) {
                  if (err.code !== 10008) console.error("Error editing lyrics message:", err);
                  else { 
                     clearInterval(lyricsMessageInfo.intervalId);
-                    const currentMessages = guildTrackMessages.get(guildId) || [];
-                    guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+                    forgetMessage(guildId, message.id);
                  }
              });
         } else { // message might have been deleted externally
             clearInterval(lyricsMessageInfo.intervalId);
-            const currentMessages = guildTrackMessages.get(guildId) || [];
-            guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+            forgetMessage(guildId, message.id);
         }
     };
 
     lyricsMessageInfo.intervalId = setInterval(updateLyrics, 3000); 
     updateLyrics(); 
 
-    const collector = message.createMessageComponentCollector({ time: track.length > 0 ? track.length + 60000 : 600000 });
+    const collector = lyricsMessageInfo.collector = message.createMessageComponentCollector({ time: track.length > 0 ? track.length + 60000 : 600000 });
 
     collector.on('collect', async i => {
         await i.deferUpdate();
@@ -717,18 +684,17 @@ async function showLyrics(channel, player, client) {
         }
         // 如果是按鈕操作導致訊息被刪除或 collector 停止，從 guildTrackMessages 移除
         if ((i.customId === "stopLyrics" || i.customId === "deleteLyrics") || (message && message.deleted)){
-            const currentMessages = guildTrackMessages.get(guildId) || [];
-            guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+            forgetMessage(guildId, message.id);
         }
     });
 
-    collector.on('end', () => {
+    collector.on('end', (_, reason) => {
         clearInterval(lyricsMessageInfo.intervalId);
+        if (reason === 'cleanup') return;
         if (message && !message.deleted) {
             message.delete().catch(() => {}); 
         }
-        const currentMessages = guildTrackMessages.get(guildId) || [];
-        guildTrackMessages.set(guildId, currentMessages.filter(m => m.messageId !== message.id));
+        forgetMessage(guildId, message.id);
     });
 }
 
