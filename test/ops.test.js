@@ -136,3 +136,21 @@ test('paid draw confirmation checks the caller, price, pause switch and expiry b
     assert.equal(draw.mock.callCount(), 1);
     assert.deepEqual(draw.mock.calls[0].arguments.slice(0, 3), [user.id, id, '異常物品']);
 });
+
+test('runtime timings have bounded samples and never retain request or error bodies', async t => {
+    const { createTimings } = require('../utils/ops/monitor');
+    const times = createTimings();
+    for (let i = 0; i < 10000; i++) times.record('chat', i % 256);
+    const [row] = times.list();
+    assert.deepEqual(row, { operation: 'chat', samples: 256, count: 10000,
+        errors: 0, medianMs: 127, p95Ms: 243, maxMs: 255 });
+    for (let i = 0; i < 500; i++) times.record('name' + i, i);
+    assert.equal(times.list().length, 64);
+    const ops = createMonitor(client);
+    t.after(() => ops.close());
+    assert.equal(await ops.measure('test', () => 'private'), 'private');
+    await assert.rejects(ops.measure('test', () => { throw Error('sensitive'); }));
+    const result = ops.snapshot();
+    assert.equal(result.timings[0].errors, 1);
+    assert.doesNotMatch(JSON.stringify(result), /private|sensitive/);
+});

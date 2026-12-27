@@ -1,4 +1,31 @@
 'use strict';
+const { performance, monitorEventLoopDelay } = require('node:perf_hooks');
+
+// No payloads or user-derived keys. A bounded ring per internal operation keeps
+// the cost of reporting independent of process uptime.
+function createTimings() {
+    const rows = new Map();
+    const round = n => Math.round(n * 100) / 100;
+    function record(name, ms, failed = false) {
+        if (!Number.isFinite(ms) || ms < 0) return;
+        if (!rows.has(name)) {
+            if (rows.size === 64) return;
+            rows.set(name, { count: 0, errors: 0, values: [] });
+        }
+        const row = rows.get(name);
+        row.values[row.count++ % 256] = ms;
+        if (failed) row.errors++;
+    }
+    function list() {
+        return Array.from(rows, ([operation, { count, errors, values }]) => {
+            const ordered = values.slice().sort((a, b) => a - b);
+            const percentile = p => round(ordered[Math.ceil(ordered.length * p) - 1]);
+            return { operation, count, errors, samples: ordered.length,
+                medianMs: percentile(0.5), p95Ms: percentile(0.95), maxMs: round(ordered.at(-1)) };
+        });
+    }
+    return { record, list };
+}
 
 // Only fixed service labels and recognized error codes enter the dashboard.
 function errorCode(e) {
@@ -7,6 +34,32 @@ function errorCode(e) {
 }
 
 function createMonitor(client, { now = Date.now, schedule = setTimeout, notify } = {}) {
+    const timings = createTimings();
+    const loop = monitorEventLoopDelay({ resolution: 50 });
+    loop.enable();
+    let slow = 0, lastLoopMs = 0;
+    const sample = setInterval(() => {
+        lastLoopMs = Math.round(loop.percentile(99) / 1e6);
+        loop.reset();
+        if (lastLoopMs > 250) {
+            if (++slow === 2) mark('事件迴圈', '異常', 'ELAG');
+        } else {
+            if (slow >= 2) mark('事件迴圈', '正常');
+            slow = 0;
+        }
+    }, 60000);
+    sample.unref();
+    async function measure(name, run) {
+        const start = performance.now();
+        let failed = true;
+        try {
+            const value = await run();
+            failed = false;
+            return value;
+        } finally {
+            timings.record(name, performance.now() - start, failed);
+        }
+    }
     const services = new Map();
     const jobs = new Map();
     const events = [];
@@ -44,7 +97,7 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
             if (job.blockedUntil > now()) return Promise.resolve(false);
             clearTimeout(job.timer);
             job.next = null;
-            job.running = Promise.resolve().then(check).then(() => {
+            job.running = Promise.resolve().then(() => measure(name, check)).then(() => {
                 job.failures = 0;
                 mark(name, '正常');
                 return interval;
@@ -81,12 +134,16 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
         const recent = events.filter(e => now() - e.time < windowMs);
         return {
             time: now(), uptime: Math.floor(process.uptime()), memory: Math.round(process.memoryUsage().rss / 1048576),
+            timings: timings.list(), eventLoopP99Ms: lastLoopMs,
+            heapMiB: Math.round(process.memoryUsage().heapUsed / 1048576),
             services: list, music: music.map(n => n.name), totalNodes: client.riffy?.nodes.length || 0,
             failures: recent.filter(e => e.state !== '已恢復').length,
             recovered: recent.filter(e => e.state === '已恢復').length, events: recent.slice(0, 30)
         };
     }
-    return { watch, fail, mark, retry, snapshot, close() {
+    return { watch, fail, mark, retry, snapshot, measure, close() {
+        clearInterval(sample);
+        loop.disable();
         for (const job of jobs.values()) clearTimeout(job.timer);
         jobs.clear();
     } };
@@ -99,4 +156,4 @@ function summary(data) {
         `最近 24 小時內記錄的異常 ${data.failures} 次，恢復 ${data.recovered} 次`
     ].join('\n');
 }
-module.exports = { createMonitor, summary, errorCode };
+module.exports = { createMonitor, createTimings, summary, errorCode };

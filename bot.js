@@ -33,7 +33,7 @@ client.ops = services.install(client);
 // ========== 載入事件 ==========
 
 async function runEvent(name, run, ...args) {
-    try { await run(client, ...args); }
+    try { await client.ops.measure(name, () => run(client, ...args)); }
     catch (error) { client.ops.fail('事件 ' + name, error); }
 }
 const eventsPath = path.join(__dirname, "events");
@@ -53,7 +53,7 @@ const eventsLoaded = new Promise(resolve => fs.readdir(eventsPath, (err, files) 
         client.on(eventName, (...args) => runEvent(eventName, event, ...args));
         console.log(`${colors.cyan}[ EVENT ]${colors.reset} 舊式事件載入：${colors.yellow}${eventName}${colors.reset}`);
       } else if (event.name && typeof event.execute === "function") {
-        client.on(event.name, (...args) => runEvent(event.name, event.execute.bind(event), ...args));
+        client.on(event.name, (...args) => runEvent(file.slice(0, -3), event.execute.bind(event), ...args));
         console.log(`${colors.cyan}[ EVENT ]${colors.reset} 已載入事件：${colors.yellow}${event.name}${colors.reset}`);
       } else {
         console.warn(`${colors.red}[ EVENT ] 格式錯誤，跳過：${file}${colors.reset}`);
