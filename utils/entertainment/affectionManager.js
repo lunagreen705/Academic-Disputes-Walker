@@ -280,30 +280,33 @@ function getRandomResponse(level, isSecretReveal = false) {
  */
 async function getAffectionLeaderboard(limit) {
     if (loadFailed) throw Error('無法核對舊好感度檔案');
+    // Stable ties retain legacy insertion order, then Mongo cursor order.
+    // Only keep the best candidates from each batch and unmerged legacy balances.
+    const legacy = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection || 0]));
+    const top = [];
+    const size = Number.isSafeInteger(limit) && limit >= 0 ? limit : Infinity;
+    if (!size) return [];
+    const trim = () => {
+        top.sort((a, b) => b.affection - a.affection);
+        if (top.length > size) top.length = size;
+    };
+    const offer = (userId, affection) => {
+        top.push({ userId, affection });
+        if (top.length >= size + 256) trim();
+    };
     if (useProfiles) {
         const { profiles } = require('../db/mongodb').getBaseStorage();
-        const balances = new Map(Object.entries(userAffectionData).map(([id, row]) => [id, row.affection]));
         for await (const row of profiles.find({ affection: { $exists: true } }, { projection: { affection: 1 } })) {
-            balances.set(row._id, row.affection);
+            if (legacy.has(row._id)) legacy.set(row._id, row.affection);
+            else offer(row._id, row.affection);
         }
-        return [...balances].map(([userId, affection]) => ({ userId, affection }))
-            .sort((a, b) => b.affection - a.affection).slice(0, limit);
     }
-    // 1. 將 userAffectionData 物件轉換為陣列
-    //    Object.entries() 會將 { 'user1': { affection: 10 }, 'user2': { affection: 20 } }
-    //    轉換為 [ ['user1', { affection: 10 }], ['user2', { affection: 20 }] ]
-    const usersArray = Object.entries(userAffectionData).map(([userId, data]) => {
-        return {
-            userId: userId,
-            affection: data.affection || 0
-        };
-    });
-
-    // 2. 根據好感度由高到低排序
-    usersArray.sort((a, b) => b.affection - a.affection);
-
-    // 3. 根據傳入的 limit 參數回傳指定數量的用戶
-    return usersArray.slice(0, limit);
+    trim();
+    const newer = top.splice(0);
+    for (const [id, value] of legacy) offer(id, value);
+    for (const row of newer) top.push(row);
+    trim();
+    return top.slice(0, limit);
 }
 
 // === 匯出模組 ===

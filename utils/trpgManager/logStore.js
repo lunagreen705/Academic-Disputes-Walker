@@ -17,6 +17,9 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
     const queues = new Map();
     // Retain only confirmed activity and settings for the current bot process.
     const known = new Map();
+    // A miss is only a hint for append. Commands always re-read durable state.
+    const idle = new Map();
+    const maxIdle = 4096;
     let indexes;
     const rules = new Map();
     let timer, loading;
@@ -48,6 +51,11 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
     }
 
     function remember(key, state) {
+        idle.delete(key);
+        if (!state) {
+            if (idle.size >= maxIdle) idle.delete(idle.keys().next().value);
+            idle.set(key, Number(now()) + 60000);
+        }
         if (state?.rule) rules.set(key, state.rule);
         else rules.delete(key);
         if (state?.sessionId || state?.rule || state?.kpRoleId || state?.outputId) known.set(key, state);
@@ -66,6 +74,7 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
             if (!result.matchedCount && !result.upsertedCount) throw new LogError('日誌狀態已變更，請用 /log status 確認。');
         } catch (error) {
             // A timed-out pause may have committed. Do not trust the previous recording flag.
+            idle.delete(key);
             known.delete(key);
             throw error;
         }
@@ -120,6 +129,10 @@ function createLogStore({ trpgSessionLogCollection: sessions, trpgLogStateCollec
     function append(scope, pending) {
         return ordered(scope, pending, async (key, entry) => {
             if (!entry) return;
+            if (idle.has(key)) {
+                if (idle.get(key) > Number(now())) return;
+                idle.delete(key);
+            }
             const state = known.get(key) || await readState(key);
             if (!state?.isLogging || !state.sessionId) return;
             // Delay attachment downloads until the queue confirms this message belongs to a log.
