@@ -6,7 +6,8 @@ const {
     ButtonBuilder, 
     ButtonStyle,
 } = require('discord.js');
-const { getTarotAIResponse } = require('../../utils/ai/aiManager');
+const { getTarotAIResponse, isGeminiEnabled } = require('../../utils/ai/aiManager');
+const { localTarot } = require('../../utils/ai/localFeatures');
 const allCards = require('../../data/entertainment/tarot/cards.json'); 
 const allSpreads = require('../../data/entertainment/tarot/spreads.json');
 const config = require("../../config.js");
@@ -102,7 +103,7 @@ module.exports = {
 
     run: async (client, interaction, lang) => {
         try {
-            const userQuestion = interaction.options.getString('question') || DEFAULT_QUESTION;
+            const userQuestion = (interaction.options.getString('question') || DEFAULT_QUESTION).slice(0, 1000);
             const userId = interaction.user.id;
 
             // 清除先前可能的超時計時器，防止記憶體洩漏
@@ -118,11 +119,13 @@ module.exports = {
                     console.log(`已自動清除超時的占卜請求: ${userId}`);
                 }
             }, PENDING_TIMEOUT_MS);
+            timeoutId.unref?.();
 
             // 將問題和計時器ID都存入暫存
             pendingReadings.set(userId, {
                 userId: userId, 
                 question: userQuestion,
+                interactionId: interaction.id,
                 timeout: timeoutId,
             });
             
@@ -162,18 +165,20 @@ module.exports = {
     handleSelectMenu: async (client, interaction, lang) => {
         const userId = interaction.user.id;
         const readingData = pendingReadings.get(userId);
-        const originalInteractionId = interaction.message.interaction.id; 
+        const originalInteractionId = interaction.message?.interactionMetadata?.id || interaction.message?.interaction?.id;
 
         try {
             // 1. 驗證與狀態清理
-            if (!readingData || readingData.userId !== userId) {
+            if (!readingData || readingData.userId !== userId || readingData.interactionId !== originalInteractionId) {
                 return interaction.reply({ content: MISSING_QUESTION_ERROR, ephemeral: true });
             }
             clearTimeout(readingData.timeout);
+            // Consume once before awaiting any Discord or optional provider call.
+            pendingReadings.delete(userId);
             
             // 2. 更新等待訊息 (UX 優化)
             await interaction.update({
-                content: '🔮 洗牌完畢，正在為您召喚塔羅師進行解讀，請靜心等候... (約需 10-30 秒)',
+                content: isGeminiEnabled() ? '🔮 洗牌完畢，正在解讀...' : '🔮 洗牌完畢，正在整理本機牌義...',
                 embeds: [],
                 components: []
             });
@@ -191,8 +196,13 @@ module.exports = {
             const promptForAI = buildPrompt(userQuestion, spread, drawnCards);
             
             // 4. AI 呼叫與解析
-            const aiInterpretation = await getTarotAIResponse(promptForAI);
-            const [styleA, styleB] = aiInterpretation.split(AI_SPLIT_TOKEN, 2).map(s => s.trim());
+            let aiInterpretation;
+            if (isGeminiEnabled()) {
+                try { aiInterpretation = await getTarotAIResponse(promptForAI); }
+                catch { /* fallback to local card meanings without another API call */ }
+            }
+            if (!aiInterpretation || !aiInterpretation.includes(AI_SPLIT_TOKEN)) aiInterpretation = localTarot(spread, drawnCards);
+            const [styleA, styleB] = aiInterpretation.split(AI_SPLIT_TOKEN, 2).map(s => s.trim().slice(0, 1000));
             
             // 5. 建立基礎描述
             let baseDescription = `**❓ 你的問題：**\n> ${userQuestion}\n\n`;
@@ -232,10 +242,11 @@ module.exports = {
     
             await interaction.editReply({ content: '占卜完成！', embeds: [firstEmbed], components: [row] });
             
-            setTimeout(() => {
+            const resultTimeout = setTimeout(() => {
                 resultCache.delete(originalInteractionId);
                 console.log(`已自動清除超時的結果快取: ${originalInteractionId}`);
             }, RESULT_CACHE_MS);
+            resultTimeout.unref?.();
 
 
         } catch (e) {
@@ -247,7 +258,7 @@ module.exports = {
             }).catch(console.error);
         } finally {
          
-            pendingReadings.delete(userId); 
+            if (pendingReadings.get(userId) === readingData && readingData?.interactionId === originalInteractionId) pendingReadings.delete(userId);
         }
     },
 

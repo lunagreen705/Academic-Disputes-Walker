@@ -4,7 +4,10 @@ const path = require("path");
 
 module.exports = async (client, interaction) => {
     try {
-        if (!interaction.guild) {
+        // Only these personal, dependency-free slash commands are explicitly DM-enabled.
+        const privateDm = !interaction.guild && interaction.type === InteractionType.ApplicationCommand &&
+            ['筆記', '工具'].includes(interaction.commandName) && interaction.isChatInputCommand?.() === true;
+        if (!interaction.guild && !privateDm) {
             return interaction.reply({
                 content: "此指令只能在伺服器中使用。",
                 ephemeral: true,
@@ -226,7 +229,7 @@ module.exports = async (client, interaction) => {
 
             const defaultPermissions = '0x0000000000000800';
             const requiredPermissions = command.permissions || defaultPermissions;
-            if (!interaction.member.permissions.has(requiredPermissions)) {
+            if (!privateDm && !interaction.member.permissions.has(requiredPermissions)) {
                 return interaction.reply({
                     content: lang.errors?.noPermission || "⚠️ 你沒有權限使用此指令。",
                     ephemeral: true

@@ -153,3 +153,17 @@ test('paid draw confirmation checks the caller, price, pause switch and expiry b
     assert.equal(draw.mock.callCount(), 1);
     assert.deepEqual(draw.mock.calls[0].arguments.slice(0, 3), [user.id, id, '異常物品']);
 });
+
+test('encrypted v2 notes backup accepts exact new collection and remains compatible with legacy v1', async () => {
+    const { BSON } = require('mongodb');
+    const names = ['Academic-Disputes-base/Profiles','Academic-Disputes-base/Trades','Academic-Disputes-music/SongPlayLists','Academic-Disputes-music/AutoplaySettings','Telegram-Bot/Subscribers','Telegram-Bot/Links','TRPG-CoC-Records/CoCCharacters','TRPG-CoC-Records/TRPGSessions','TRPG-CoC-Records/TRPGLogStates','TRPG-CoC-Records/TRPGLogEntries'];
+    const secret = randomBytes(32).toString('hex');
+    const tables = Object.fromEntries(names.map(name => [name, []]));
+    const legacy = {version:1, files:{}, tables};
+    assert.equal((await open(await seal(legacy, secret), secret)).version,1);
+    const note = BSON.serialize({_id:'owner', notes:[{title:'fixture'}]}).toString('base64');
+    const v2 = {version:2, files:{}, tables:{...tables, 'Academic-Disputes-base/PrivateNotes':[note]}};
+    assert.deepEqual((await open(await seal(v2,secret),secret)).tables['Academic-Disputes-base/PrivateNotes'],[note]);
+    await assert.rejects(open(await seal({...v2,version:1},secret),secret),/結構/);
+    await assert.rejects(open(await seal({...legacy,version:2},secret),secret),/結構/);
+});

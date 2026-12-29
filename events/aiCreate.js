@@ -1,10 +1,11 @@
 'use strict';
 
-const { getAIResponse, generateEvent } = require('../utils/ai/aiManager');
+const { getAIResponse, generateEvent, isGeminiEnabled } = require('../utils/ai/aiManager');
 const { trigger } = require('../utils/ai/dailyEvents');
 
 let resumeAt = 0;
 async function monitored(client, operation) {
+    if (!isGeminiEnabled()) return operation();
     if (Date.now() < resumeAt) throw Error('請稍後再試');
     try {
         const result = await operation();

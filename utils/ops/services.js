@@ -23,7 +23,7 @@ function install(client) {
     client.riffy.on('nodeDisconnect', music);
     client.on('error', e => ops.fail('Discord API', e));
     client.on('shardResume', () => ops.mark('Discord API', '正常'));
-    ops.mark('Gemini', process.env.GEMINI_API_KEY ? '尚未呼叫' : '未設定');
+    ops.mark('Gemini', process.env.AI_MODE === 'gemini' && process.env.GEMINI_API_KEY?.trim() ? '尚未呼叫' : '停用（本機模式）');
     return ops;
 }
 

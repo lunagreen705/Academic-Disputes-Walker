@@ -15,6 +15,20 @@
 - `/draw` 的異常物品與隨機稱號可選擇消耗好感度。預設關閉，啟用前請先讀[帳本切換與遊戲規則](docs/DATABASE.md)，備份並核對舊帳本。其他牌堆與早安任務維持免費。
 - `/電報 綁定` 可透過一次性代碼在 Telegram 私訊查詢自己的背包。維運人員可用 `/系統狀態` 查看服務。網頁後台及每日備份需分別設定。
 
+## 零付費 API 優先使用
+
+新版預設 **`AI_MODE=local`**，即使已有 Gemini 金鑰亦不會呼叫生成式 AI。除非維護者明確選擇 `AI_MODE=gemini` 並設定金鑰；開啟後供應商可能收費，請自行管理額度。原有音樂、TRPG、提醒與社群功能保留，各自仍需原本的 Discord/MongoDB 等環境。
+
+| 新功能 | 指令 | 用途 |
+| --- | --- | --- |
+| [個人筆記與待辦](docs/PRIVATE_NOTES.md) | `/筆記` | 私密筆記、新增、搜尋、待辦狀態、封存與匯出；沿用現有 MongoDB |
+| [本機工具箱](docs/LOCAL_TOOLS.md) | `/工具` | 計算、單位換算、文字統計、JSON、URI、時間標記 |
+| [個人工作流](docs/personal-workflow.md) | `/workflow preview` | 會議、面試、期限與學習流程，預覽本人確認後建立一則提醒 |
+| [社群投票與出席](docs/COMMUNITY_POLL.md) | `/poll create`、`/poll rsvp` | Discord 原生計票，Bot 停機亦保留投票 |
+| 本機觀測與塔羅 | 晚上好基地、`/塔羅` | 本機虛構事件、78 張牌義的兩種反思提示，非 AI 生成 |
+
+新功能不需新增依賴或付費模型。私人筆記限本人使用、可自行匯出；新版加密備份包含筆記（保留舊版備份的驗證與還原能力）。伺服器內私密操作以 ephemeral 回覆；Discord 允許 Bot 私訊指令時，`/筆記`、`/工具` 也可在私訊使用。
+
 ## 專案介紹
 
 Academic Disputes Walker 是基於 [PrimeMusic-Lavalink](https://github.com/PonnalaShiva/PrimeMusic-Lavalink) 進行二次開發的社群機器人專案。在既有的 Discord 音樂播放功能之上，逐步導入跨平台通訊、生成式 AI、社群互動、資料管理及自動化服務，探索如何將多種日常需求整合至同一套模組化系統。
