@@ -188,5 +188,10 @@
     "affection": 1,
     "lastGreetDate": "2026-10-10",
     "greetCountToday": 1
+  },
+  "1458475328430411936": {
+    "affection": 1,
+    "lastGreetDate": "2027-01-01",
+    "greetCountToday": 1
   }
 }
