@@ -7,7 +7,6 @@ const { createMonitor } = require('../utils/ops/monitor');
 const { install } = require('../utils/ops/admin');
 const { seal, open } = require('../utils/ops/backup');
 const { collection, createEconomy } = require('../utils/entertainment/economy');
-const { createLinks } = require('../utils/Tg/links');
 const client = { isReady: () => true, riffy: { leastUsedNodes: [], nodes: [] } };
 
 test('a single probe runs at a time, backs off, then records a recovery without leaking the error', async t => {
@@ -32,21 +31,16 @@ test('a single probe runs at a time, backs off, then records a recovery without 
     assert.doesNotMatch(JSON.stringify(data), /secret/);
 });
 
-test('Telegram pauses on 409 and manual retry cannot bypass a rate limit', async t => {
+test('manual retry cannot bypass a rate limit', async t => {
     let now = 0;
-    let attempts = 0;
     const schedule = t.mock.fn(() => ({}));
     const ops = createMonitor(client, { now: () => now, schedule });
-    await ops.watch('Telegram', async () => {
-        if (!attempts++) throw { response: { status: 409 } };
+    await ops.watch('API', async () => {
         throw { response: { status: 429, body: { parameters: { retry_after: 50 } } } };
     });
-    assert.equal(schedule.mock.callCount(), 0);
-    assert.equal(ops.retry('Telegram'), true);
-    await new Promise(resolve => setImmediate(resolve));
     assert.equal(schedule.mock.calls[0].arguments[1], 50000);
     now += 20000;
-    assert.equal(ops.retry('Telegram'), false);
+    assert.equal(ops.retry('API'), false);
     ops.close();
 });
 
@@ -98,17 +92,6 @@ test('catalog deduplicates owned cards, keeps recycled discoveries and distingui
     const profile = { catalog: [base], inventory: [base, { ...base, rarity: 'R' }], recycled: 1 };
     assert.equal(collection(profile).entries.length, 2);
     assert.equal(collection(profile).achievements.at(-1)[1], true);
-});
-
-test('Telegram group messages cannot use personal links and old codes are revoked', async () => {
-    const links = createLinks(() => assert.fail('unexpected database access'));
-    const key = links.issue('member');
-    links.issue('member');
-    assert.equal(await links.bind('chat', key), false);
-    const cmd = require('../tg-commands/base');
-    const result = await cmd.execute({ bot: { sendMessage: (_, text) => text },
-        msg: { chat: { type: 'group', id: -1 } }, match: cmd.pattern.exec('/me') });
-    assert.match(result, /私訊/);
 });
 
 test('a missing or broken balance on an existing legacy record never seeds zero', async () => {

@@ -65,23 +65,5 @@ function start(client) {
         }, { timezone: 'Asia/Taipei' });
         ops.mark('備份', '待執行');
     } else ops.mark('備份', '未設定');
-
-    if (!process.env.TG_TOKEN) ops.mark('Telegram', '未設定');
-    else {
-        let bot;
-        let offset = 0;
-        void ops.watch('Telegram', async () => {
-            // A single long-poll loop owns the offset. Never retry outgoing sends
-            // or delete a webhook when another process owns the account.
-            bot ??= require('../Tg/TrManager').initTelegramBot(client);
-            const updates = await bot.getUpdates({ offset, timeout: 20 });
-            for (const update of updates) {
-                if (update.update_id < offset) continue;
-                offset = update.update_id + 1;
-                try { bot.processUpdate(update); }
-                catch (e) { ops.fail('TG 指令', e); }
-            }
-        }, 300);
-    }
 }
 module.exports = { install, start };

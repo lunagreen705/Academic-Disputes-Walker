@@ -22,7 +22,8 @@
 | --- | --- | --- |
 | `Academic-Disputes-base` | `Profiles`、`Trades` | 基地玩家與交易，兩者均備份 |
 | `Academic-Disputes-music` | `SongPlayLists`、`AutoplaySettings` | 播放清單、自動播放設定，均備份。播放中的佇列只在記憶體 |
-| `Telegram-Bot` | `Subscribers`、`Links` | 訂閱與身分連結，均備份。訂閱用 `chatId`，連結用字串 `_id` 表示 Telegram 帳號，`discordId` 有唯一索引 |
+| `Telegram-Bot` | `Subscribers`、舊版 `Links` | [讀者通知](../telegram/README.md) 只用訂閱表的正整數 `chatId`。原叢集備份保留兩個集合以相容舊檔。獨立叢集須另備份 |
+| `Telegram-Bot` | `Works`、`Publications`、`PixivWatch` | 作品目錄、排程和 Pixiv 進度。按 Bot 與作者區分，這三個集合獨立備份。回饋文字不寫入資料庫 |
 | `TRPG-CoC-Records` | `CoCCharacters`、`TRPGSessions`、`TRPGLogStates`、`TRPGLogEntries` | 角色、場次與團錄，均備份 |
 | `TRPG-CoC-Records` | `CoCWebSessions`、`TRPGLogShares` | 排除網頁會話與分享，還原後重新登入、發行連結 |
 | `google` | `token` | 排除 OAuth 授權資料，必要時重新授權 |
@@ -31,7 +32,7 @@
 
 | 欄位 | 意義與不變條件 |
 | --- | --- |
-| `_id` | Discord 使用者 ID。查背包由當下操作者決定，Telegram 需先查綁定 |
+| `_id` | Discord 使用者 ID。只允許當下操作者查自己的背包 |
 | `affection` | 非負安全整數。缺少欄位代表尚未初始化 |
 | `lastGreetDate`、`greetCountToday` | 台北日期 `YYYY-MM-DD` 與當日次數。首次問候好感度加一 |
 | `lastMorningRoll` | 最近已完成道具發放的台北日期。與點數入帳分開記錄 |

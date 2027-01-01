@@ -2,7 +2,7 @@
 const { ApplicationCommandOptionType: T, MessageFlags } = require('discord.js');
 const { summary } = require('../../utils/ops/monitor');
 const config = require('../../config');
-const choices = ['MongoDB', 'Telegram', '牌堆', '排程'].map(name => ({ name, value: name }));
+const choices = ['MongoDB', '牌堆', '排程'].map(name => ({ name, value: name }));
 module.exports = {
     name: '系統狀態', description: '基地維運與故障診斷，僅限 Bot 擁有者',
     options: [

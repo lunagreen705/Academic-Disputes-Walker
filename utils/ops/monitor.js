@@ -50,10 +50,6 @@ function createMonitor(client, { now = Date.now, schedule = setTimeout, notify }
                 return interval;
             }).catch(error => {
                 const code = errorCode(error);
-                if (name === 'Telegram' && ['401', '403', '409'].includes(code)) {
-                    mark(name, '暫停', code);
-                    return null;
-                }
                 fail(name, error);
                 const seconds = Number(error?.response?.body?.parameters?.retry_after);
                 if (code === '429' && seconds > 0) job.blockedUntil = now() + seconds * 1000;

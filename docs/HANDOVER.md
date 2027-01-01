@@ -21,6 +21,7 @@
 node --version
 npm --version
 npm ci --engine-strict --no-audit --no-fund
+npm ci --prefix telegram --engine-strict --no-audit --no-fund
 npm run verify
 git status --short
 ```
@@ -44,13 +45,14 @@ npm audit --audit-level=high
 | 維運、後台、排程 | `node --test test/ops.test.js test/scheduler.test.js test/reminders.test.js` |
 | 音樂與 Discord 互動 | `node --test test/lavalink.test.js test/discordFeatures.test.js` |
 | 團錄、角色卡及規則 | `node --test test/trpg*.test.js test/coc*.test.js` |
-| 餘額、回收、交易、綁定、還原 | `bash scripts/test-mongo.sh` |
+| Telegram 讀者通知 | `npm ci --prefix telegram` 再執行 `npm test --prefix telegram`，見[獨立啟動方式](../telegram/README.md) |
+| 餘額、回收、交易、讀者名單、還原 | `bash scripts/test-mongo.sh` |
 
 ### 第一次連上測試 Bot
 
 1. 建立專用 Discord 應用程式，邀至隔離的測試伺服器。現行客戶端請求所有 Gateway intents，核對成員、在線狀態、訊息內容等特權設定。核對 `config.js` 的 `ownerID` 和命令目錄。開發機停用正式排程目的地和 GitHub 寫回。
 2. 用 `cp -n .env.example .env` 建立本機設定。只填測試 `TOKEN`、`mongodbUri`。依[上線手冊](OPERATIONS.md)準備私有資料路徑，新的空白測試帳本可用 `{}`。私人提醒的測試狀態請預先放 `reminders.json`，內容是 `[]`，避免讀入舊提醒。
-3. 在專案根目錄執行 `npm start`。檢查登入、指令註冊和資料庫狀態。未設定 Telegram、Gemini、Google 或管理後台時，各自功能不提供服務。音樂預設會連外部公共節點。
+3. 在專案根目錄執行 `npm start`。檢查登入、指令註冊和資料庫狀態。未設定 Gemini、Google 或管理後台時，各自功能不提供服務。音樂預設會連外部公共節點。
 4. 用兩個測試帳號走下表。記下版本和結果，結束後停止測試程序。
 
 ## 發版前手動驗收
@@ -61,7 +63,8 @@ npm audit --audit-level=high
 | A 公開 `/背包 查看` 後 B 按下一頁 | B 無法翻頁，A 可操作，約一分鐘後刪除原訊息 |
 | 在測試環境開啟扣點，A 剩一點，同時確認兩次一點抽取 | 只新增一件，最後零點。再抽不發物、不扣點 |
 | A 提出交換，B 接受後 A 嘗試回收原物品 | 物品已移轉，A 無法取得材料。兩人的圖鑑仍有紀錄 |
-| 用測試 Telegram 私訊綁定後重用同一組碼 | 第一次可讀自己的背包，重用失敗，解除後無法讀取 |
+| 在隔離的 Telegram 測試環境按「開始」訂閱。預覽後由一人退訂，作者連按確認兩次 | 退訂者收不到通知，其他訂閱者各收一次，發送統計與名單相符 |
+| 測試照片排程，重啟後等候到期。追蹤測試 Pixiv 來源 | 照片與圖說送達一次，偵測到新作時只有作者收到提醒 |
 | 暫停測試 MongoDB，等待重連後恢復 | 診斷能觀察異常和恢復，既有餘額不被舊 JSON 覆蓋 |
 | 管理後台登出後再重新整理 | 需要重新輸入管理權杖，未授權請求讀不到狀態 |
 | 把測試備份還原至全新目標，再試一次 | 第一次筆數及抽樣內容一致，第二次拒絕覆蓋 |
