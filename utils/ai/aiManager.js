@@ -3,9 +3,16 @@
 const { GoogleGenAI } = require('@google/genai');
 const { getPersona } = require('./personaManager');
 const aiConfig = require('../../data/ai/persona.json');
+const { localEvent, localHelp } = require('./localFeatures');
+
+// Fail closed: a saved key by itself must never turn on a possibly billed service.
+function isGeminiEnabled() {
+    return process.env.AI_MODE === 'gemini' && Boolean(process.env.GEMINI_API_KEY?.trim());
+}
 
 let ai;
 function provider() {
+    if (!isGeminiEnabled()) throw Object.assign(Error('Gemini 未啟用'), { code: 'AI_DISABLED' });
     if (!ai) ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
     return ai;
 }
@@ -40,6 +47,7 @@ async function ask(chat, prompt, persona) {
 }
 
 async function getAIResponse(prompt, guildId, channelId) {
+    if (!isGeminiEnabled()) return localHelp();
     const id = keyFor(guildId, channelId);
     const persona = getPersona(guildId);
     let session = sessions.get(id);
@@ -52,6 +60,7 @@ async function getAIResponse(prompt, guildId, channelId) {
 }
 
 function generateEvent(prompt, guildId) {
+    if (!isGeminiEnabled()) return localEvent();
     const persona = aiConfig[getPersona(guildId)];
     return ask(provider().chats.create({ model }), prompt, { ...persona, maxOutputTokens: 2048 });
 }
@@ -64,6 +73,7 @@ function generateEvent(prompt, guildId) {
  * @returns {Promise<string>} - AI 生成的塔羅解讀內容。
  */
 async function getTarotAIResponse(rawPrompt) {
+  if (!isGeminiEnabled()) throw Object.assign(Error('Gemini 未啟用'), { code: 'AI_DISABLED' });
   const personaName = "master";
   const personaConfig = aiConfig[personaName];
 
@@ -102,5 +112,5 @@ async function getTarotAIResponse(rawPrompt) {
 
 module.exports = {
   getAIResponse, clearMemory, generateEvent,
-  getTarotAIResponse
+  getTarotAIResponse, isGeminiEnabled
 };

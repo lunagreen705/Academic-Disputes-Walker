@@ -12,12 +12,19 @@ const root = path.resolve(__dirname, '../..');
 const LIMIT = 64 * 1024 * 1024;
 const MAGIC = Buffer.from('ADW1');
 const databases = {
-    'Academic-Disputes-base': ['Profiles', 'Trades'],
+    'Academic-Disputes-base': ['Profiles', 'Trades', 'PrivateNotes'],
     'Academic-Disputes-music': ['SongPlayLists', 'AutoplaySettings'],
     'Telegram-Bot': ['Subscribers', 'Links'],
     'TRPG-CoC-Records': ['CoCCharacters', 'TRPGSessions', 'TRPGLogStates', 'TRPGLogEntries']
 };
 const names = Object.entries(databases).flatMap(([db, collections]) => collections.map(name => db + '/' + name));
+const legacyNames = names.filter(name => name !== 'Academic-Disputes-base/PrivateNotes');
+function selectedTables(data) {
+    const expected = data?.version === 1 ? legacyNames : data?.version === 2 ? names : null;
+    if (!expected || !data.files || !data.tables || Object.keys(data.tables).length !== expected.length ||
+        !expected.every(name => Array.isArray(data.tables[name]))) throw Error('備份結構異常。');
+    return expected;
+}
 
 function key(value) {
     if (!/^[a-f0-9]{64}$/i.test(value || '')) throw Error('BACKUP_KEY_HEX 必須為獨立的 32 位元組金鑰。');
@@ -40,9 +47,7 @@ async function open(bytes, secret) {
     decipher.setAuthTag(bytes.subarray(16, 32));
     const compressed = Buffer.concat([decipher.update(bytes.subarray(32)), decipher.final()]);
     const data = JSON.parse(await promisify(gunzip)(compressed, { maxOutputLength: LIMIT }));
-    if (data.version !== 1 || !data.files || !data.tables ||
-        Object.keys(data.tables).length !== names.length) throw Error('備份結構異常。');
-    for (const name of names) {
+    for (const name of selectedTables(data)) {
         const rows = data.tables[name];
         if (!Array.isArray(rows)) throw Error('缺少資料表。');
         for (const row of rows) decode(row);
@@ -112,7 +117,7 @@ async function snapshot(client, files) {
         }
         return result;
     }, { readConcern: { level: 'snapshot' }, readPreference: 'primary' }));
-    return { version: 1, created: new Date().toISOString(), files, tables };
+    return { version: 2, created: new Date().toISOString(), files, tables };
 }
 
 function external(directory) {
@@ -138,6 +143,7 @@ async function backup(client, env = process.env) {
 
 async function restore(client, data, target) {
     // Only a new filesystem target and unused database names are allowed.
+    const expected = selectedTables(data);
     external(target);
     external(await fs.realpath(path.dirname(target)));
     for (const db of Object.keys(databases)) {
@@ -146,7 +152,8 @@ async function restore(client, data, target) {
         }
     }
     await fs.mkdir(target, { mode: 0o700 });
-    for (const name of names) {
+    // Old v1 snapshots have no private notes. Do not pretend they do.
+    for (const name of expected) {
         const [db, table] = name.split('/');
         const col = await client.db(db).createCollection(table);
         if (table === 'Links') await col.createIndex({ discordId: 1 }, { unique: true });

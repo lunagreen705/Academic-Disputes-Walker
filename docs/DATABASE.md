@@ -20,7 +20,7 @@
 
 | 資料庫 | 集合 | 用途與備份 |
 | --- | --- | --- |
-| `Academic-Disputes-base` | `Profiles`、`Trades` | 基地玩家與交易，兩者均備份 |
+| `Academic-Disputes-base` | `Profiles`、`Trades`、`PrivateNotes` | 基地玩家、交易與私人筆記，全部納入新備份 |
 | `Academic-Disputes-music` | `SongPlayLists`、`AutoplaySettings` | 播放清單、自動播放設定，均備份。播放中的佇列只在記憶體 |
 | `Telegram-Bot` | `Subscribers`、`Links` | 訂閱與身分連結，均備份。訂閱用 `chatId`，連結用字串 `_id` 表示 Telegram 帳號，`discordId` 有唯一索引 |
 | `TRPG-CoC-Records` | `CoCCharacters`、`TRPGSessions`、`TRPGLogStates`、`TRPGLogEntries` | 角色、場次與團錄，均備份 |

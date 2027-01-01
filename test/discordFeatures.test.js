@@ -21,7 +21,7 @@ function load(file, mocks, globals = {}) {
     return module.exports;
 }
 
-function aiFixture() {
+function aiFixture(env = { AI_MODE: 'gemini', GEMINI_API_KEY: 'fixture' }) {
     let created = 0;
     const personas = [];
     class GoogleGenAI {
@@ -36,8 +36,9 @@ function aiFixture() {
     const manager = load('utils/ai/aiManager', {
         '@google/genai': { GoogleGenAI },
         './personaManager': { getPersona(id) { personas.push(id); return 'staff'; } },
-        '../../data/ai/persona.json': { staff: { systemInstruction: 'test' } }
-    });
+        '../../data/ai/persona.json': { staff: { systemInstruction: 'test' } },
+        './localFeatures': require('../utils/ai/localFeatures')
+    }, { process: { env } });
     const events = load('events/aiCreate', {
         '../utils/ai/aiManager': manager, '../utils/ai/dailyEvents': {}
     });
@@ -185,7 +186,7 @@ test('queue paginates the live list through the global button router without a s
 test('daily keyword with a mention dispatches only the daily event and history is private', async () => {
     let daily = 0, chat = 0;
     const event = load('events/aiCreate', {
-        '../utils/ai/aiManager': { async getAIResponse() { chat++; } },
+        '../utils/ai/aiManager': { async getAIResponse() { chat++; }, isGeminiEnabled: () => false },
         '../utils/ai/dailyEvents': { async trigger() { daily++; return 'sent'; } }
     });
     const message = { content: '晚上好基地 <@bot>', author: { id: 'u' }, mentions: { has: () => true } };
@@ -204,4 +205,38 @@ test('daily keyword with a mention dispatches only the daily event and history i
             assert.equal(payload.ephemeral, true);
             assert.equal(payload.content, 'old');
         } });
+});
+
+test('zero API mode stays local with a saved key and no explicit opt-in', async () => {
+    const { manager, chat, personas } = aiFixture({ GEMINI_API_KEY: 'stored-key' });
+    assert.equal(manager.isGeminiEnabled(), false);
+    assert.match(await chat('guild', 'one'), /零 API 模式/);
+    assert.match(await manager.generateEvent('unused', 'guild'), /本機虛構觀測紀錄/);
+    await assert.rejects(manager.getTarotAIResponse('not transmitted'), /未啟用/);
+    assert.deepEqual(personas, []);
+    const { manager: noKey } = aiFixture({ AI_MODE: 'gemini' });
+    assert.equal(noKey.isGeminiEnabled(), false);
+    assert.match(await noKey.getAIResponse('one', 'g', 'c'), /零 API/);
+});
+
+test('only selected personal chat inputs can run in DM; other commands remain guild-only', async () => {
+    const lang = {};
+    const config = { language: 'tw' };
+    const type = { ApplicationCommand: 2 };
+    const route = load('events/interactionCreate', {
+        'discord.js': { InteractionType: type }, '../config.js': config, path,
+        [require.resolve('../languages/tw')]: lang
+    });
+    const executed = [], replies = [];
+    const command = name => ({ run: async () => executed.push(name) });
+    const client = { commands: new Map(['筆記', '工具', 'manage'].map(n => [n, command(n)])) };
+    const dm = { type: 2, guild: null, isChatInputCommand: () => true,
+        isButton: () => false, isStringSelectMenu: () => false, isModalSubmit: () => false,
+        reply: async x => replies.push(x) };
+    await route(client, {...dm, commandName:'筆記'});
+    await route(client, {...dm, commandName:'工具'});
+    await route(client, {...dm, commandName:'manage'});
+    await route(client, {...dm, commandName:'筆記', isChatInputCommand: () => false});
+    assert.deepEqual(executed, ['筆記','工具']);
+    assert.equal(replies.length, 2);
 });

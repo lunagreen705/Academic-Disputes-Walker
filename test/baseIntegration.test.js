@@ -76,7 +76,12 @@ integration('an authenticated backup restores BSON and private state only to an 
     const profiles = client => client.db('Academic-Disputes-base').collection('Profiles');
     const record = { _id: alice, affection: 6, updated: new Date(), image: Buffer.from('fixture') };
     await profiles(src).insertOne(record);
+    const privateNotes = client => client.db('Academic-Disputes-base').collection('PrivateNotes');
+    const note = { _id: alice, notes: [{ id: 'fixture', title:'private', text:'owned' }] };
+    await privateNotes(src).insertOne(note);
     const data = await snapshot(src, { 'events/1-2.json': '[]' });
+    assert.equal(data.version, 2);
+    assert.equal(data.tables['Academic-Disputes-base/PrivateNotes'].length, 1);
     const secret = randomBytes(32).toString('hex');
     const malformed = await seal({ ...data, files: { '../escape.json': '{}' } }, secret);
     await assert.rejects(open(malformed, secret), /檔案名稱/);
@@ -89,6 +94,7 @@ integration('an authenticated backup restores BSON and private state only to an 
     assert.deepEqual(row.updated, record.updated);
     assert.equal(row.affection, 6);
     assert.equal(row.image.value().toString(), 'fixture');
+    assert.deepEqual(await privateNotes(dest).findOne({ _id: alice }), note);
     assert.equal(await fs.readFile(path.join(root, 'clean/events/1-2.json'), 'utf8'), '[]');
     await assert.rejects(restore(dest, restored, path.join(root, 'another')), /拒絕覆蓋/);
     encrypted[45] ^= 1;

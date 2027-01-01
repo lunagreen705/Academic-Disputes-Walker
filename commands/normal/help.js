@@ -1,5 +1,5 @@
 //commands/normal/help.js
-const { EmbedBuilder } = require('discord.js');
+const { EmbedBuilder, ApplicationCommandOptionType } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
 const config = require("../../config.js");
@@ -43,15 +43,28 @@ module.exports = {
   name: "help",
   description: "取得機器人相關幫助",
   permissions: "0x0000000000000800",
-  options: [],
+  options: [{
+    name: "keyword", description: "搜尋指令名稱、說明或分類", type: ApplicationCommandOptionType.String,
+    required: false, max_length: 64
+  }],
 
   run: async (client, interaction, lang) => {
     try {
       const botName = client.user.username;
       const commandsRoot = path.join(__dirname, "../");
 
-      const categorized = getCategorizedCommands(commandsRoot);
-      const totalCommands = Object.values(categorized).reduce((sum, cmds) => sum + cmds.length, 0);
+      const all = getCategorizedCommands(commandsRoot);
+      const keyword = (interaction.options?.getString("keyword") || "").normalize("NFKC").trim().toLowerCase();
+      const categorized = {};
+      for (const [category, list] of Object.entries(all)) {
+        const matches = keyword ? list.filter(line => (category + " " + line).normalize("NFKC").toLowerCase().includes(keyword)) : list;
+        if (matches.length) categorized[category] = matches;
+      }
+      const totalCommands = Object.values(all).reduce((sum, cmds) => sum + cmds.length, 0);
+      if (!Object.keys(categorized).length) return interaction.reply({
+        content: "找不到符合的指令，可輸入 /help 查看全部功能。", ephemeral: true,
+        allowedMentions: { parse: [] }
+      });
 
       const totalServers = client.guilds.cache.size;
       const totalUsers = client.guilds.cache.reduce((acc, guild) => acc + guild.memberCount, 0);
@@ -79,20 +92,32 @@ module.exports = {
           .replace("{totalServers}", totalServers)
           .replace("{totalUsers}", totalUsers)
           .replace("{uptimeString}", uptimeString)
-          .replace("{ping}", ping)
+          .replace("{ping}", ping) + (keyword ? "\n\n搜尋結果（僅本人可見）" :
+            "\n\n**零 API 快捷入口**：`/筆記`・`/工具`・`/workflow`・`/poll`")
         )
         .setFooter({ text: '📄 行走的學術糾紛' })
         .setTimestamp();
 
-      // 🔍 為每一分類加入欄位
-      for (const [category, commands] of Object.entries(categorized)) {
-        embed.addFields({
-          name: `📁 ${category}`,
-          value: commands.join('\n'),
-        });
+      // Split long categories to meet Discord's 1024-character field budget.
+      let used = embed.data.description.length + (embed.data.title?.length || 0) + (embed.data.author?.name?.length || 0) + (embed.data.footer?.text?.length || 0);
+      outer: for (const [category, commands] of Object.entries(categorized)) {
+        let part = [], number = 1;
+        const flush = () => {
+          if (!part.length) return true;
+          const name = `📁 ${category}${number > 1 ? " " + number : ""}`;
+          const value = part.join('\n');
+          if ((embed.data.fields?.length || 0) >= 24 || used + name.length + value.length > 5700) return false;
+          embed.addFields({name,value}); used += name.length + value.length;
+          part = []; number++; return true;
+        };
+        for (const line of commands) {
+          const text = line.slice(0, 1000);
+          if (part.join('\n').length + text.length + 1 > 1024 && !flush()) break outer;
+          part.push(text);
+        }
+        if (!flush()) break;
       }
-
-      return interaction.reply({ embeds: [embed] });
+      return interaction.reply({ embeds: [embed], ephemeral: Boolean(keyword), allowedMentions: {parse: []} });
 
     } catch (e) {
       console.error("❌ /help 錯誤：", e);
